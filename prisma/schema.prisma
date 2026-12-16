@@ -1,0 +1,10 @@
+// Models are added in step 2 (see PLAN.md).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
