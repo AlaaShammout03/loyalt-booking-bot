@@ -1,5 +1,3 @@
-// Models are added in step 2 (see PLAN.md).
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -7,4 +5,86 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+}
+
+// Note: Booking also has a raw-SQL exclusion constraint (booking_no_overlap)
+// that Prisma cannot express. It lives in the init_schema migration.
+
+model Barber {
+  id       Int       @id @default(autoincrement())
+  name     String    @unique
+  bookings Booking[]
+}
+
+model Service {
+  id          Int       @id @default(autoincrement())
+  name        String    @unique
+  durationMin Int
+  bookings    Booking[]
+}
+
+model Customer {
+  id         Int                @id @default(autoincrement())
+  channel    String // "telegram", later "whatsapp"
+  externalId String // chat id or phone number
+  name       String?
+  bookings   Booking[]
+  messages   Message[]
+  state      ConversationState?
+
+  @@unique([channel, externalId])
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+}
+
+enum BookingSource {
+  CHAT
+  STAFF
+}
+
+model Booking {
+  id             Int           @id @default(autoincrement())
+  barberId       Int
+  customerId     Int
+  serviceId      Int
+  startsAt       DateTime      @db.Timestamptz
+  endsAt         DateTime      @db.Timestamptz
+  status         BookingStatus @default(CONFIRMED)
+  source         BookingSource @default(CHAT)
+  reminderSentAt DateTime?     @db.Timestamptz
+  createdAt      DateTime      @default(now())
+  barber         Barber        @relation(fields: [barberId], references: [id])
+  customer       Customer      @relation(fields: [customerId], references: [id])
+  service        Service       @relation(fields: [serviceId], references: [id])
+
+  @@index([barberId, startsAt])
+}
+
+enum Direction {
+  IN
+  OUT
+}
+
+model Message {
+  id                Int       @id @default(autoincrement())
+  channel           String
+  externalMessageId String? // set for incoming messages
+  direction         Direction
+  customerId        Int?
+  text              String
+  createdAt         DateTime  @default(now())
+  customer          Customer? @relation(fields: [customerId], references: [id])
+
+  @@unique([channel, externalMessageId])
+}
+
+model ConversationState {
+  customerId Int      @id
+  step       String // e.g. "AWAITING_SLOT_CHOICE"
+  data       Json // offered slots, service, booking being changed
+  updatedAt  DateTime @updatedAt
+  customer   Customer @relation(fields: [customerId], references: [id])
 }
