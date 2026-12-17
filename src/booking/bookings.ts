@@ -1,0 +1,217 @@
+import type { BookingSource, Prisma, Service } from '@prisma/client';
+import { prisma } from '../db';
+import { isDeadlock, isExclusionViolation } from './errors';
+import {
+  fail,
+  type CancelBookingResult,
+  type ClockOptions,
+  type CreateBookingResult,
+  type Failure,
+  type RescheduleBookingFailure,
+  type RescheduleBookingResult,
+} from './results';
+import { addMinutes, checkStart, toShopTime } from './time';
+
+type Tx = Prisma.TransactionClient;
+
+const withDetails = { barber: true, service: true } as const;
+
+/** How often one barber is retried after losing a deadlock before giving up. */
+const MAX_DEADLOCK_RETRIES = 5;
+
+/**
+ * Inserts the booking with the first barber the database accepts.
+ *
+ * There is deliberately no "is it free?" read first: the booking_no_overlap
+ * exclusion constraint is the check, so two concurrent requests cannot both
+ * pass. Each attempt runs inside a savepoint, because an error would otherwise
+ * abort the surrounding transaction and stop us trying the next barber (or
+ * rolling back a reschedule cleanly).
+ *
+ * Concurrent inserts for the same barber and time can deadlock inside the
+ * constraint check (see isDeadlock), and Postgres takes deadlock_timeout
+ * (1s) to notice. To avoid that, inserts first take a transaction-scoped
+ * advisory lock on the shop-local day, so same-day inserts queue up and the
+ * later one gets a clean 23P01 straight away. A booking never spans two
+ * days, and each transaction takes only this one lock, so lock order cannot
+ * deadlock. The constraint is still the guarantee; the lock only makes the
+ * clash fast. The deadlock retry stays as a backstop for writers that skip
+ * the lock.
+ */
+async function placeBooking(
+  tx: Tx,
+  args: {
+    customerId: number;
+    service: Service;
+    startsAt: Date;
+    barberIds: number[];
+    source: BookingSource;
+  },
+): Promise<{ ok: true; bookingId: number } | Failure<'slot_taken'>> {
+  const endsAt = addMinutes(args.startsAt, args.service.durationMin);
+
+  const lockKey = `booking-day:${toShopTime(args.startsAt).toISODate()}`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+  for (const barberId of args.barberIds) {
+    for (let attempt = 0; ; attempt++) {
+      await tx.$executeRaw`SAVEPOINT place_booking`;
+      try {
+        const rows = await tx.$queryRaw<{ id: number }[]>`
+          INSERT INTO "Booking" ("barberId", "customerId", "serviceId", "startsAt", "endsAt", "source")
+          VALUES (${barberId}, ${args.customerId}, ${args.service.id}, ${args.startsAt}, ${endsAt},
+                  ${args.source}::"BookingSource")
+          RETURNING id`;
+        await tx.$executeRaw`RELEASE SAVEPOINT place_booking`;
+        return { ok: true, bookingId: rows[0].id };
+      } catch (err) {
+        await tx.$executeRaw`ROLLBACK TO SAVEPOINT place_booking`;
+        if (isExclusionViolation(err)) break; // taken: try the next barber
+        if (isDeadlock(err) && attempt < MAX_DEADLOCK_RETRIES) continue; // same barber again
+        throw err;
+      }
+    }
+  }
+  return fail('slot_taken');
+}
+
+export interface CreateBookingInput {
+  customerId: number;
+  serviceId: number;
+  startsAt: Date;
+  /** Omit to take any barber who is free (lowest id first). */
+  barberId?: number;
+  source?: BookingSource;
+}
+
+/**
+ * Books a service. endsAt comes from the service length. Business outcomes
+ * (closed, past, taken, ...) come back as typed failures; only unexpected
+ * errors (database down, unknown customer) throw.
+ */
+export async function createBooking(
+  input: CreateBookingInput,
+  opts: ClockOptions = {},
+): Promise<CreateBookingResult> {
+  const now = opts.now ?? new Date();
+
+  const service = await prisma.service.findUnique({ where: { id: input.serviceId } });
+  if (!service) return fail('unknown_service');
+
+  const problem = checkStart(input.startsAt, service.durationMin, now);
+  if (problem) return fail(problem);
+
+  let barberIds: number[];
+  if (input.barberId !== undefined) {
+    const barber = await prisma.barber.findUnique({ where: { id: input.barberId } });
+    if (!barber) return fail('unknown_barber');
+    barberIds = [barber.id];
+  } else {
+    const barbers = await prisma.barber.findMany({ orderBy: { id: 'asc' }, select: { id: true } });
+    barberIds = barbers.map((b) => b.id);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const placed = await placeBooking(tx, {
+      customerId: input.customerId,
+      service,
+      startsAt: input.startsAt,
+      barberIds,
+      source: input.source ?? 'CHAT',
+    });
+    if (!placed.ok) return placed;
+
+    const booking = await tx.booking.findUniqueOrThrow({
+      where: { id: placed.bookingId },
+      include: withDetails,
+    });
+    return { ok: true as const, booking };
+  });
+}
+
+/**
+ * Cancels a confirmed booking, which frees its slot. The conditional update
+ * means two concurrent cancels cannot both report success.
+ */
+export async function cancelBooking(bookingId: number): Promise<CancelBookingResult> {
+  const { count } = await prisma.booking.updateMany({
+    where: { id: bookingId, status: 'CONFIRMED' },
+    data: { status: 'CANCELLED' },
+  });
+
+  if (count === 0) {
+    const exists = await prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true } });
+    return fail(exists ? 'already_cancelled' : 'not_found');
+  }
+
+  const booking = await prisma.booking.findUniqueOrThrow({
+    where: { id: bookingId },
+    include: withDetails,
+  });
+  return { ok: true, booking };
+}
+
+/** Thrown inside the reschedule transaction to roll back the cancel. */
+class RescheduleAborted extends Error {
+  constructor(readonly result: Failure<RescheduleBookingFailure>) {
+    super(`reschedule aborted: ${result.reason}`);
+  }
+}
+
+/**
+ * Moves a booking to a new start time, same service and customer, preferring
+ * the same barber. In one transaction: lock the old booking, cancel it, place
+ * the new one. If the new one cannot be placed, everything rolls back and the
+ * old booking stays exactly as it was.
+ *
+ * The old booking is cancelled first so it can move into a time that overlaps
+ * its own current slot (e.g. a 60-minute booking from 10:00 to 10:30).
+ */
+export async function rescheduleBooking(
+  bookingId: number,
+  newStartsAt: Date,
+  opts: ClockOptions = {},
+): Promise<RescheduleBookingResult> {
+  const now = opts.now ?? new Date();
+
+  try {
+    return await prisma.$transaction(async (tx): Promise<RescheduleBookingResult> => {
+      const locked = await tx.$queryRaw<{ id: number }[]>`
+        SELECT id FROM "Booking" WHERE id = ${bookingId} FOR UPDATE`;
+      if (locked.length === 0) return fail('not_found');
+
+      const old = await tx.booking.findUniqueOrThrow({
+        where: { id: bookingId },
+        include: withDetails,
+      });
+      if (old.status !== 'CONFIRMED') return fail('not_active');
+      if (old.startsAt.getTime() <= now.getTime()) return fail('already_started');
+
+      const problem = checkStart(newStartsAt, old.service.durationMin, now);
+      if (problem) return fail(problem);
+
+      await tx.booking.update({ where: { id: old.id }, data: { status: 'CANCELLED' } });
+
+      const barbers = await tx.barber.findMany({ orderBy: { id: 'asc' }, select: { id: true } });
+      const barberIds = [old.barberId, ...barbers.map((b) => b.id).filter((id) => id !== old.barberId)];
+
+      const placed = await placeBooking(tx, {
+        customerId: old.customerId,
+        service: old.service,
+        startsAt: newStartsAt,
+        barberIds,
+        source: old.source,
+      });
+      if (!placed.ok) throw new RescheduleAborted(placed);
+
+      const [booking, previous] = await Promise.all([
+        tx.booking.findUniqueOrThrow({ where: { id: placed.bookingId }, include: withDetails }),
+        tx.booking.findUniqueOrThrow({ where: { id: old.id }, include: withDetails }),
+      ]);
+      return { ok: true, booking, previous };
+    });
+  } catch (err) {
+    if (err instanceof RescheduleAborted) return err.result;
+    throw err;
+  }
+}
