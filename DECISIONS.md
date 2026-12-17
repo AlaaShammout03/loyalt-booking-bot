@@ -46,3 +46,37 @@ Free slots start on the hour and half hour, from 10:00. The last one must end by
 When the customer doesn't name a barber, `createBooking` tries barbers in id order (Ali, then Omar). `getFreeSlots` uses the same order, so the barber shown with a free slot is the one who gets the booking, unless someone else books them first. A reschedule tries the booking's current barber first, then the others.
 
 **Trade-off:** the first barber gets more of the work. Possible improvements are to pick whichever barber has fewer bookings that day, or to let the customer choose.
+
+# Webhook and message log
+
+The code is in `src/routes/webhook.ts`, `src/messaging/` and `src/channels/`; the tests are in `test/webhook/`.
+
+## 6. The duplicate check is the insert into Message
+
+Every incoming message is inserted into `Message` before anything else happens to it. The `(channel, externalMessageId)` unique constraint makes a second copy fail with P2002. The webhook then returns 200 and does nothing more. Like the exclusion constraint, this holds even when both copies arrive in the same instant, because the database decides, not a "have I seen this?" check.
+
+The customer upsert and the message insert run in one transaction. When the message turns out to be a duplicate, the transaction rolls back, so a duplicate leaves no trace at all. The upsert is raw `INSERT ... ON CONFLICT`, because two first messages from a new chat could otherwise both try to create the customer.
+
+## 7. A Telegram message's id is "chat id:message id"
+
+Telegram's `message_id` is unique only within one chat, so two customers can both send message 1. `update_id` is unique per bot, but Telegram may restart it at a random number after a week with no updates. The pair `<chat.id>:<message_id>` names the message itself and is the same on every redelivery.
+
+## 8. Reply after acknowledging; 500 only when nothing was logged
+
+Telegram resends an update when it doesn't get a 2xx quickly. So the webhook logs the message, returns 200, and only then works out and sends the reply. Step 5 adds an LLM call to that reply, and it must not make Telegram resend.
+
+| Situation | Status | Why |
+| --- | --- | --- |
+| Missing or wrong secret header | 401 | Not from Telegram |
+| Not a text message (sticker, edit...) | 200 | Nothing to do; a retry wouldn't change that |
+| Duplicate | 200 | Already handled |
+| Logged | 200 | Reply follows in the background |
+| Logging failed (e.g. DB down) | 500 | Nothing has happened yet, so Telegram's retry is safe and the message isn't lost |
+
+**Trade-off:** if the reply fails after the 200, Telegram won't resend, and a resend would be dropped as a duplicate anyway. The customer gets no answer to that message. The error is logged.
+
+Background replies are tracked (`src/background.ts`) so tests can wait for them without sleeping, and the server finishes them before it shuts down.
+
+## 9. Outgoing messages are logged after they are sent
+
+`sendAndLog` writes the OUT row only once the channel accepts the message. So the log shows what customers actually received, not what we tried to send.

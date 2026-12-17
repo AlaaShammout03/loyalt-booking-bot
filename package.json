@@ -19,6 +19,7 @@
     "migrate": "prisma migrate dev",
     "migrate:deploy": "prisma migrate deploy",
     "seed": "prisma db seed",
+    "telegram:webhook": "tsx scripts/set-telegram-webhook.ts",
     "postinstall": "prisma generate"
   },
   "prisma": {

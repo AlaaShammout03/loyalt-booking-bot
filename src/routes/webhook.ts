@@ -1,0 +1,51 @@
+import type { RequestHandler } from 'express';
+import type { BackgroundTasks } from '../background';
+import type { ChannelAdapter } from '../channels/types';
+import { logInbound } from '../messaging/inbound';
+import { sendAndLog } from '../messaging/outbound';
+import { replyTo } from '../messaging/reply';
+
+/**
+ * Webhook handler for any channel.
+ *
+ * Status codes, chosen so the channel retries only when a retry can help:
+ *   401  not from the channel (bad or missing secret)
+ *   200  handled, a duplicate, or nothing to handle (e.g. a sticker)
+ *   500  the message could not be logged. Nothing has happened yet, so a
+ *        retry is safe, and the duplicate check catches any repeat.
+ *
+ * The reply runs after the 200 goes out, so a slow reply never makes the
+ * channel resend the message.
+ */
+export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks): RequestHandler {
+  return async (req, res) => {
+    if (!adapter.verify(req)) {
+      res.sendStatus(401);
+      return;
+    }
+
+    const incoming = adapter.parseIncoming(req);
+    if (!incoming) {
+      res.sendStatus(200);
+      return;
+    }
+
+    let logged;
+    try {
+      logged = await logInbound(adapter.channel, incoming);
+    } catch (err) {
+      console.error(`[webhook:${adapter.channel}] could not log incoming message:`, err);
+      res.sendStatus(500);
+      return;
+    }
+
+    res.sendStatus(200);
+    if (logged.duplicate) return;
+
+    const { customer } = logged;
+    tasks.run(`reply to ${adapter.channel} message ${incoming.externalMessageId}`, async () => {
+      const text = await replyTo(customer, incoming.text);
+      await sendAndLog(adapter, customer, text);
+    });
+  };
+}
