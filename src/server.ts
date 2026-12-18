@@ -3,6 +3,7 @@ import { createApp } from './app';
 import { BackgroundTasks } from './background';
 import { TelegramAdapter } from './channels/telegram';
 import { prisma } from './db';
+import { startReminderSchedule } from './reminders/schedule';
 import { LlmParser } from './understanding/parser';
 
 const tasks = new BackgroundTasks();
@@ -21,11 +22,14 @@ const server = createApp({ telegram, tasks, parser }).listen(config.PORT, () => 
   console.log(`Server listening on http://localhost:${config.PORT}`);
 });
 
+const reminders = startReminderSchedule(telegram);
+
 function shutdown() {
+  // No new reminder run starts from here on.
+  const remindersStopped = reminders.stop();
   server.close(() => {
-    // Finish replies already under way before closing the database.
-    tasks
-      .drain()
+    // Finish replies and any reminder run already under way before closing the database.
+    Promise.all([tasks.drain(), remindersStopped])
       .then(() => prisma.$disconnect())
       .finally(() => process.exit(0));
   });

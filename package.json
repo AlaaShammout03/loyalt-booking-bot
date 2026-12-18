@@ -20,6 +20,7 @@
     "migrate:deploy": "prisma migrate deploy",
     "seed": "prisma db seed",
     "telegram:webhook": "tsx scripts/set-telegram-webhook.ts",
+    "reminders:run": "tsx scripts/run-reminders.ts",
     "postinstall": "prisma generate"
   },
   "prisma": {
@@ -30,6 +31,7 @@
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
     "luxon": "^3.7.2",
+    "node-cron": "^4.6.0",
     "openai": "^7.77.0",
     "zod": "^4.6.7"
   },

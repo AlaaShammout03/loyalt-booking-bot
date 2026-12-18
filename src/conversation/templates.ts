@@ -157,6 +157,10 @@ ${T.invalidChoice(bookings.length)}`,
   alreadyStarted: () => `That booking has already started, so it can't be changed or cancelled here.`,
 
   cannotChange: () => `That booking can no longer be changed.`,
+
+  /** Sent the day before an appointment by the reminder job. */
+  dayBeforeReminder: (b: BookingWithDetails) =>
+    `Reminder: you're booked for ${bookingLine(b)}, tomorrow. Reply "change" or "cancel" if your plans have changed.`,
 };
 
 export const T: Templates = templates;

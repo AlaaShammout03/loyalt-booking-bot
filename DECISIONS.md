@@ -170,3 +170,32 @@ A "choice" here is a numbered list: offered times, the service question, or a li
 
 Expired state (decision 13) counts as nothing waiting.
 
+
+# Reminders
+
+The code is in `src/reminders/`; the tests are in `test/reminders/`.
+
+## 17. Day-before reminders: claim, then send
+
+Every 15 minutes the job finds confirmed bookings that start tomorrow (by the Dubai date) and have no `reminderSentAt`. It reminds each customer once, through `sendAndLog`, so every reminder is in the message log.
+
+**Claim before sending.** For each booking, the job first runs:
+
+```sql
+UPDATE "Booking" SET "reminderSentAt" = now
+WHERE id = $1 AND status = 'CONFIRMED' AND "reminderSentAt" IS NULL
+```
+
+It sends only if that update changed a row. If two runs overlap, the second UPDATE waits for the first's row lock, then re-checks the WHERE and matches nothing. So the database decides who sends, the same idea as decisions 1 and 6. A booking cancelled between the search and the claim is skipped too. The test for two runs at once holds both runs until both have searched, so they really do race for the claim. It fails if the `IS NULL` condition is removed.
+
+**A failed send releases the claim.** If the send throws, the job sets `reminderSentAt` back to null, but only if it still holds its own claim time. The next run retries.
+
+**Trade-off:** if Telegram delivered the message but the call still failed (a timeout after delivery, or the OUT log write failing), the retry sends a second reminder. A rare duplicate is better than a reminder silently lost. A chat that always fails, for example a customer who blocked the bot, is retried every 15 minutes until 19:45.
+
+**Quiet hours.** Reminders go out only from 10:00 to 20:00 Dubai time. The cron runs at `*/15 10-19 * * *` in Asia/Dubai, and `sendDayBeforeReminders` checks the hour itself as well. So `npm run reminders:run` and the tests follow the same rule. As a result:
+- A booking for tomorrow made after 20:00 gets no reminder. By 10:00 the next morning, it is "today".
+- Within sending hours, the Dubai date and the UTC date are the same (UTC is 06:00–16:00), but the window is still computed from the Dubai date.
+
+**Only the adapter's channel.** A run reminds only customers on the channel of the adapter it is given. A WhatsApp adapter would get its own run, and customers with no chat (staff-entered, step 7) are left out.
+
+**Reschedules.** A reschedule creates a new booking with no `reminderSentAt`. So moving tomorrow's appointment to another time tomorrow sends a fresh reminder with the new time.
