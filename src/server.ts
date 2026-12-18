@@ -3,6 +3,7 @@ import { createApp } from './app';
 import { BackgroundTasks } from './background';
 import { TelegramAdapter } from './channels/telegram';
 import { prisma } from './db';
+import { LlmParser } from './understanding/parser';
 
 const tasks = new BackgroundTasks();
 const telegram = new TelegramAdapter({
@@ -10,7 +11,13 @@ const telegram = new TelegramAdapter({
   webhookSecret: config.TELEGRAM_WEBHOOK_SECRET,
 });
 
-const server = createApp({ telegram, tasks }).listen(config.PORT, () => {
+const parser = new LlmParser({
+  apiKey: config.LLM_API_KEY,
+  baseURL: config.LLM_BASE_URL,
+  model: config.LLM_MODEL,
+});
+
+const server = createApp({ telegram, tasks, parser }).listen(config.PORT, () => {
   console.log(`Server listening on http://localhost:${config.PORT}`);
 });
 

@@ -1,14 +1,61 @@
 import type { Customer } from '@prisma/client';
+import { respond, type Ctx } from '../conversation/flow';
+import { matchShortcut, type Shortcut } from '../conversation/shortcuts';
+import { clearState, loadState, saveState } from '../conversation/state';
+import { T } from '../conversation/templates';
+import { prisma } from '../db';
+import type { MessageParser } from '../understanding/parser';
 
-export const PLACEHOLDER_REPLY =
-  "Thanks, I got your message. Booking by chat is coming soon, so please check back shortly.";
+export interface ReplyDeps {
+  parser: MessageParser;
+  /** The clock, injectable for tests. Defaults to the real one. */
+  now?: () => Date;
+}
+
+/**
+ * Generous on purpose: the transaction stays open while the LLM reads the
+ * message (up to ~16s with one retry), and a second message from the same
+ * customer waits for the first one to finish.
+ */
+const TRANSACTION_OPTIONS = { timeout: 60_000, maxWait: 10_000 };
 
 /**
  * What to say back to an incoming message.
  *
- * Placeholder for now: step 5 replaces this with message understanding and
- * the booking conversation.
+ * Messages from one customer are handled one at a time: each takes a
+ * transaction-scoped advisory lock on the customer first, so two quick
+ * messages can't both read and change the conversation state. Everything
+ * after that (reading the state, the LLM call, the booking, saving the new
+ * state) happens inside that one transaction, so a booking and the state
+ * change that goes with it commit together.
+ *
+ * The caller sends the reply after this returns, i.e. after the commit.
  */
-export async function replyTo(_customer: Customer, _text: string): Promise<string> {
-  return PLACEHOLDER_REPLY;
+export async function replyTo(customer: Customer, text: string, deps: ReplyDeps): Promise<string> {
+  return prisma.$transaction(async (tx) => {
+    const lockKey = `conversation:${customer.id}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+
+    // Read the clock after the lock: a message that waited gets the real time.
+    const now = deps.now?.() ?? new Date();
+    const loaded = await loadState(tx, customer.id, now);
+
+    let input: Shortcut | null = matchShortcut(text, loaded?.state.step === 'AWAITING_CANCEL_CONFIRM');
+    if (!input) {
+      try {
+        input = { kind: 'intent', intent: await deps.parser.parse(text, { now }) };
+      } catch (err) {
+        // The saved state is left alone, so pending offers survive.
+        console.error(`[conversation] could not read message from customer ${customer.id}:`, err);
+        return T.fallback();
+      }
+    }
+
+    const ctx: Ctx = { tx, customer, now };
+    const outcome = await respond(ctx, input, loaded);
+
+    if (outcome.next === null) await clearState(tx, customer.id);
+    else if (outcome.next) await saveState(tx, customer.id, outcome.next, now);
+    return outcome.reply;
+  }, TRANSACTION_OPTIONS);
 }

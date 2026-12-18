@@ -1,0 +1,132 @@
+import type { Service } from '@prisma/client';
+import type { BookingWithDetails } from '../booking/results';
+import { CLOSE_HOUR, OPEN_HOUR, parseShopDate, toShopTime } from '../booking/time';
+
+/**
+ * Every reply the bot sends. Each is filled from database data; the LLM
+ * never writes any of this text.
+ */
+
+const HOURS = `${pad(OPEN_HOUR)}:00–${pad(CLOSE_HOUR)}:00`;
+const EXAMPLE = '"Haircut tomorrow at 6pm"';
+
+function pad(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+/** 'Wed 10 Mar' */
+export function day(instant: Date): string {
+  return toShopTime(instant).toFormat('ccc d LLL');
+}
+
+/** 'Wed 10 Mar' from a shop-local 'YYYY-MM-DD'. */
+export function dayOf(date: string): string {
+  return parseShopDate(date)!.toFormat('ccc d LLL');
+}
+
+/** '18:00' */
+export function clock(instant: Date): string {
+  return toShopTime(instant).toFormat('HH:mm');
+}
+
+/** 'Haircut with Ali, Wed 10 Mar, 18:00–18:30' */
+export function bookingLine(b: BookingWithDetails): string {
+  return `${b.service.name} with ${b.barber.name}, ${day(b.startsAt)}, ${clock(b.startsAt)}–${clock(b.endsAt)}`;
+}
+
+function numbered(lines: string[]): string {
+  return lines.map((line, i) => `${i + 1}. ${line}`).join('\n');
+}
+
+export const T = {
+  welcome: (name?: string | null) =>
+    `Hi${name ? ` ${name.split(' ')[0]}` : ''}! I can book you in at the barbershop (open daily ${HOURS}).\n\n` +
+    `Tell me what you'd like, for example: ${EXAMPLE}.\n` +
+    `You can also say "my bookings", "change" or "cancel".`,
+
+  help: () =>
+    `I can book, change or cancel appointments (open daily ${HOURS}).\n\n` +
+    `Try:\n- ${EXAMPLE}\n- "Haircut and beard on Saturday evening"\n- "my bookings"\n- "change" or "cancel"`,
+
+  fallback: () => `Sorry, I didn't get that. Try: ${EXAMPLE}.`,
+
+  error: () => `Sorry, something went wrong on our side. Please try again.`,
+
+  askService: (services: Service[]) =>
+    `Which service would you like?\n${numbered(services.map((s) => `${s.name} (${s.durationMin} min)`))}\nReply with a number.`,
+
+  askDate: () => `Which day would you like? For example "tomorrow" or "Saturday at 6pm".`,
+
+  askNewTime: (b: BookingWithDetails) =>
+    `When would you like to move ${bookingLine(b)} to? For example "Saturday at 6pm".`,
+
+  datePassed: () => `That day has already passed. Which day would you like?`,
+
+  offers: (args: {
+    intro?: string;
+    service: Service;
+    date: string;
+    times: Date[];
+    /** Set when a specific time was asked for. */
+    requested?: { time: string; free: boolean };
+    /** Set when moving an existing booking. */
+    moving?: BookingWithDetails;
+  }) => {
+    const lines: string[] = [];
+    if (args.intro) lines.push(args.intro);
+    if (args.moving) lines.push(`Moving your ${args.moving.service.name} on ${day(args.moving.startsAt)}, ${clock(args.moving.startsAt)}.`);
+    // An intro ("was just taken", "expired") already says why the list changed.
+    if (args.requested && !args.requested.free && !args.intro) {
+      lines.push(`${args.requested.time} isn't available.`);
+    }
+    lines.push(`Free times for ${args.service.name} on ${dayOf(args.date)}:`);
+    lines.push(numbered(args.times.map(clock)));
+    lines.push('Reply with a number.');
+    return lines.join('\n');
+  },
+
+  noSlots: (args: { intro?: string; service: Service; date: string }) =>
+    `${args.intro ? `${args.intro}\n` : ''}Sorry, there are no free times for ${args.service.name} on ${dayOf(args.date)}. Which other day would suit you?`,
+
+  slotTaken: (time: string) => `Sorry, ${time} was just taken.`,
+
+  slotPassed: (time: string) => `Sorry, ${time} has already passed.`,
+
+  offersExpired: () => `Those times were offered over 30 minutes ago, so here are up-to-date ones.`,
+
+  invalidChoice: (count: number) =>
+    count === 1 ? `Please reply with 1.` : `Please reply with a number from 1 to ${count}.`,
+
+  nothingToChoose: () => `There's nothing to choose right now. Tell me what you'd like, for example: ${EXAMPLE}.`,
+
+  booked: (b: BookingWithDetails) => `Booked: ${bookingLine(b)}. Reply "change" or "cancel" anytime.`,
+
+  changed: (b: BookingWithDetails, previous: BookingWithDetails) =>
+    `Changed: ${bookingLine(b)} (was ${day(previous.startsAt)}, ${clock(previous.startsAt)}). Reply "change" or "cancel" anytime.`,
+
+  noBookings: () => `You have no upcoming bookings. To book, try: ${EXAMPLE}.`,
+
+  bookingList: (bookings: BookingWithDetails[]) =>
+    `Your upcoming bookings:\n${numbered(bookings.map(bookingLine))}`,
+
+  chooseBooking: (purpose: 'cancel' | 'reschedule', bookings: BookingWithDetails[]) =>
+    `Which booking would you like to ${purpose === 'cancel' ? 'cancel' : 'change'}?\n${numbered(bookings.map(bookingLine))}\nReply with a number.`,
+
+  confirmCancel: (b: BookingWithDetails) => `Cancel ${bookingLine(b)}? Reply yes or no.`,
+
+  confirmCancelAgain: (b: BookingWithDetails) =>
+    `Please reply yes to cancel ${bookingLine(b)}, or no to keep it.`,
+
+  confirmExpired: () =>
+    `That question has expired, so nothing was cancelled. Send "cancel" again if you still want to cancel.`,
+
+  cancelled: (b: BookingWithDetails) => `Cancelled: ${bookingLine(b)}.`,
+
+  kept: (b: BookingWithDetails) => `OK, your booking stays: ${bookingLine(b)}.`,
+
+  alreadyCancelled: () => `That booking was already cancelled.`,
+
+  alreadyStarted: () => `That booking has already started, so it can't be changed or cancelled here.`,
+
+  cannotChange: () => `That booking can no longer be changed.`,
+};

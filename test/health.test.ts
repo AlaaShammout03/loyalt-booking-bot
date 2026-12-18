@@ -4,10 +4,12 @@ import { createApp } from '../src/app';
 import { BackgroundTasks } from '../src/background';
 import { TelegramAdapter } from '../src/channels/telegram';
 import { prisma } from '../src/db';
+import { FakeParser } from './helpers/fake-parser';
 
 const app = createApp({
   telegram: new TelegramAdapter({ botToken: 'test-token', webhookSecret: 'test-secret' }),
   tasks: new BackgroundTasks(),
+  parser: new FakeParser(),
 });
 
 describe('GET /health', () => {

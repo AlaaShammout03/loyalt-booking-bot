@@ -1,0 +1,435 @@
+import type { Customer, Prisma } from '@prisma/client';
+import { cancelBooking, createBooking, getFreeSlots, rescheduleBooking } from '../booking';
+import type { BookingWithDetails } from '../booking/results';
+import type { TimeWindow } from '../booking/time';
+import type { Intent, ServiceKey } from '../understanding/intent';
+import { pickOffers } from './offers';
+import type { Shortcut } from './shortcuts';
+import type { LoadedState, State } from './state';
+import { T, clock } from './templates';
+import { normalizeTime, shopDate, shopHHmm, shopInstant, todayInShop } from './time';
+
+type Tx = Prisma.TransactionClient;
+
+/** Everything one message is handled with. All database work goes through `tx`. */
+export interface Ctx {
+  tx: Tx;
+  customer: Customer;
+  now: Date;
+}
+
+/**
+ * The reply, and what to do with the saved state: a new state, null to
+ * clear it, or (key absent) leave it as it is.
+ */
+export interface Outcome {
+  reply: string;
+  next?: State | null;
+}
+
+const keep = (reply: string): Outcome => ({ reply });
+const clear = (reply: string): Outcome => ({ reply, next: null });
+const save = (reply: string, next: State): Outcome => ({ reply, next });
+
+/** The LLM's service keys and the seeded Service names they mean. */
+export const SERVICE_NAMES: Record<ServiceKey, string> = {
+  haircut: 'Haircut',
+  haircut_beard: 'Haircut + beard',
+};
+
+interface Request {
+  date?: string;
+  time?: string;
+  window?: TimeWindow;
+}
+
+interface OfferRequest extends Request {
+  purpose: 'book' | 'reschedule';
+  serviceId: number;
+  date: string;
+  bookingId?: number;
+}
+
+/**
+ * Decides the reply to one message, given what it means (from a shortcut or
+ * the LLM) and the saved state. Every decision is made here, from database
+ * data; the booking functions re-check everything when writing.
+ */
+export async function respond(ctx: Ctx, input: Shortcut, loaded: LoadedState | null): Promise<Outcome> {
+  const live = loaded && !loaded.expired ? loaded.state : null;
+
+  switch (input.kind) {
+    case 'start':
+      return clear(T.welcome(ctx.customer.name));
+    case 'help':
+      return keep(T.help());
+    case 'yes':
+    case 'no':
+      return answerConfirm(ctx, loaded, input.kind === 'yes');
+  }
+
+  const intent: Intent = { ...input.intent, time: normalizeTime(input.intent.time) };
+
+  // Offers are checked even when expired, so a late "1" gets fresh options
+  // rather than "nothing to choose".
+  if (loaded?.state.step === 'AWAITING_SLOT_CHOICE') {
+    const outcome = await answerSlotChoice(ctx, loaded.state, loaded.expired, intent);
+    if (outcome) return outcome;
+  }
+  if (live?.step === 'AWAITING_BOOKING_CHOICE' && intent.intent === 'choose_option' && !hasRequest(intent)) {
+    return answerBookingChoice(ctx, live, intent.optionNumber);
+  }
+  if (live?.step === 'AWAITING_SERVICE' && intent.intent === 'choose_option' && !hasRequest(intent)) {
+    return answerServiceNumber(ctx, live, intent.optionNumber);
+  }
+  if ((live?.step === 'AWAITING_SERVICE' || live?.step === 'AWAITING_DATE') && fillsGap(live, intent)) {
+    return fillGap(ctx, live, intent);
+  }
+
+  switch (intent.intent) {
+    case 'book':
+      return planBook(ctx, { ...requestOf(intent), serviceId: await serviceIdFor(ctx, intent.service) });
+    case 'my_bookings': {
+      const upcoming = await upcomingBookings(ctx);
+      return keep(upcoming.length ? T.bookingList(upcoming) : T.noBookings());
+    }
+    case 'cancel':
+      return startCancel(ctx);
+    case 'reschedule':
+      return startChange(ctx, requestOf(intent));
+    case 'choose_option':
+      return live ? reAsk(ctx, live) : keep(T.nothingToChoose());
+    case 'other':
+      return live ? reAsk(ctx, live) : keep(T.help());
+  }
+}
+
+// ---------------------------------------------------------------- booking
+
+async function planBook(ctx: Ctx, req: Request & { serviceId?: number }): Promise<Outcome> {
+  const { date, time, window } = req;
+  if (req.serviceId === undefined) {
+    return save(T.askService(await listServices(ctx)), { step: 'AWAITING_SERVICE', date, time, window });
+  }
+  const pending = { step: 'AWAITING_DATE', purpose: 'book', serviceId: req.serviceId, time, window } as const;
+  if (!date) return save(T.askDate(), pending);
+  if (date < todayInShop(ctx.now)) return save(T.datePassed(), pending);
+
+  return offer(ctx, { purpose: 'book', serviceId: req.serviceId, date, time, window });
+}
+
+/**
+ * Finds free times and saves them as numbered offers: the requested time
+ * first if it is free, then the nearest ones.
+ */
+async function offer(ctx: Ctx, req: OfferRequest, intro?: string): Promise<Outcome> {
+  const service = await ctx.tx.service.findUniqueOrThrow({ where: { id: req.serviceId } });
+
+  let moving: BookingWithDetails | undefined;
+  if (req.purpose === 'reschedule') {
+    const booking = req.bookingId === undefined ? null : await loadBooking(ctx, req.bookingId);
+    if (!booking || booking.status !== 'CONFIRMED') return clear(T.cannotChange());
+    moving = booking;
+  }
+
+  // An exact time is matched against the whole day; a window narrows the day.
+  const result = await getFreeSlots(req.date, req.serviceId, req.time ? undefined : req.window, {
+    now: ctx.now,
+    db: ctx.tx,
+    ignoreBookingId: moving?.id,
+  });
+  if (!result.ok) throw new Error(`getFreeSlots failed: ${result.reason}`);
+
+  // Never offer to "move" a booking to the time it already has.
+  const free = moving
+    ? result.slots.filter((s) => s.startsAt.getTime() !== moving.startsAt.getTime())
+    : result.slots;
+  const picked = pickOffers(free, req.time ? shopInstant(req.date, req.time) : undefined);
+
+  if (picked.slots.length === 0) {
+    return save(T.noSlots({ intro, service, date: req.date }), {
+      step: 'AWAITING_DATE',
+      purpose: req.purpose,
+      serviceId: req.serviceId,
+      bookingId: req.bookingId,
+    });
+  }
+
+  const reply = T.offers({
+    intro,
+    service,
+    date: req.date,
+    times: picked.slots.map((s) => s.startsAt),
+    requested: req.time ? { time: req.time, free: picked.requestedFree } : undefined,
+    moving,
+  });
+  return save(reply, {
+    step: 'AWAITING_SLOT_CHOICE',
+    ...req,
+    offers: picked.slots.map((s) => s.startsAt.toISOString()),
+  });
+}
+
+type SlotChoiceState = Extract<State, { step: 'AWAITING_SLOT_CHOICE' }>;
+
+/**
+ * A reply to numbered offers: a number, or a time ("6pm"). A time that is
+ * not on the list asks for fresh offers around it, same day. Returns null if
+ * the message is not about the offers at all.
+ */
+async function answerSlotChoice(
+  ctx: Ctx,
+  state: SlotChoiceState,
+  expired: boolean,
+  intent: Intent,
+): Promise<Outcome | null> {
+  const request = offerRequestOf(state);
+  let index: number | null; // null: a number that is not on the list
+
+  if (intent.intent === 'choose_option' && !hasRequest(intent)) {
+    const n = intent.optionNumber;
+    index = n !== undefined && n >= 1 && n <= state.offers.length ? n - 1 : null;
+  } else if (
+    intent.time &&
+    !intent.service &&
+    (!intent.date || intent.date === state.date) &&
+    (['choose_option', 'book', 'other'].includes(intent.intent) ||
+      (intent.intent === 'reschedule' && state.purpose === 'reschedule'))
+  ) {
+    const i = state.offers.findIndex((o) => shopHHmm(new Date(o)) === intent.time);
+    if (i < 0) return offer(ctx, { ...request, time: intent.time, window: undefined });
+    index = i;
+  } else {
+    return null;
+  }
+
+  if (expired) return offer(ctx, request, T.offersExpired());
+  if (index === null) return keep(T.invalidChoice(state.offers.length));
+  return takeOffer(ctx, state, new Date(state.offers[index]));
+}
+
+/** Books (or moves the booking to) the chosen time. The booking functions re-check it is free. */
+async function takeOffer(ctx: Ctx, state: SlotChoiceState, startsAt: Date): Promise<Outcome> {
+  const request = offerRequestOf(state);
+  const opts = { now: ctx.now, db: ctx.tx };
+
+  if (state.purpose === 'book') {
+    const result = await createBooking(
+      { customerId: ctx.customer.id, serviceId: state.serviceId, startsAt },
+      opts,
+    );
+    if (result.ok) return clear(T.booked(result.booking));
+    if (result.reason === 'slot_taken') return offer(ctx, request, T.slotTaken(clock(startsAt)));
+    if (result.reason === 'in_past') return offer(ctx, request, T.slotPassed(clock(startsAt)));
+    return unexpected('createBooking', result.reason);
+  }
+
+  if (state.bookingId === undefined) return clear(T.cannotChange());
+  const result = await rescheduleBooking(state.bookingId, startsAt, opts);
+  if (result.ok) return clear(T.changed(result.booking, result.previous));
+  switch (result.reason) {
+    case 'slot_taken':
+      return offer(ctx, request, T.slotTaken(clock(startsAt)));
+    case 'in_past':
+      return offer(ctx, request, T.slotPassed(clock(startsAt)));
+    case 'already_started':
+      return clear(T.alreadyStarted());
+    case 'not_found':
+    case 'not_active':
+      return clear(T.cannotChange());
+    default:
+      return unexpected('rescheduleBooking', result.reason);
+  }
+}
+
+// ------------------------------------------------- filling in a question
+
+type GapState = Extract<State, { step: 'AWAITING_SERVICE' | 'AWAITING_DATE' }>;
+
+/** Does this message answer the pending service or day question? */
+function fillsGap(state: GapState, intent: Intent): boolean {
+  if (!intent.service && !hasRequest(intent)) return false;
+  const answers: Intent['intent'][] =
+    state.step === 'AWAITING_DATE' && state.purpose === 'reschedule'
+      ? ['other', 'choose_option', 'reschedule']
+      : ['other', 'choose_option', 'book'];
+  return answers.includes(intent.intent);
+}
+
+/** Merges what the message gives into what was asked before, then carries on. */
+async function fillGap(ctx: Ctx, state: GapState, intent: Intent): Promise<Outcome> {
+  const time = intent.time ?? state.time;
+  const window = intent.window ?? state.window;
+
+  if (state.step === 'AWAITING_SERVICE') {
+    return planBook(ctx, {
+      serviceId: await serviceIdFor(ctx, intent.service),
+      date: intent.date ?? state.date,
+      time,
+      window,
+    });
+  }
+  if (state.purpose === 'book') {
+    const serviceId = intent.service ? await serviceIdFor(ctx, intent.service) : state.serviceId;
+    return planBook(ctx, { serviceId, date: intent.date, time, window });
+  }
+  const booking = state.bookingId === undefined ? null : await loadBooking(ctx, state.bookingId);
+  return changeBooking(ctx, booking, { date: intent.date, time, window });
+}
+
+async function answerServiceNumber(
+  ctx: Ctx,
+  state: Extract<State, { step: 'AWAITING_SERVICE' }>,
+  n: number | undefined,
+): Promise<Outcome> {
+  const services = await listServices(ctx);
+  if (n === undefined || n < 1 || n > services.length) return keep(T.invalidChoice(services.length));
+  return planBook(ctx, { serviceId: services[n - 1].id, date: state.date, time: state.time, window: state.window });
+}
+
+// ------------------------------------------------------- cancel / change
+
+async function startCancel(ctx: Ctx): Promise<Outcome> {
+  const upcoming = await upcomingBookings(ctx);
+  if (upcoming.length === 0) return clear(T.noBookings());
+  // One booking: ask before cancelling, in case the message was misread.
+  if (upcoming.length === 1) {
+    return save(T.confirmCancel(upcoming[0]), { step: 'AWAITING_CANCEL_CONFIRM', bookingId: upcoming[0].id });
+  }
+  return save(T.chooseBooking('cancel', upcoming), {
+    step: 'AWAITING_BOOKING_CHOICE',
+    purpose: 'cancel',
+    bookingIds: upcoming.map((b) => b.id),
+  });
+}
+
+async function startChange(ctx: Ctx, req: Request): Promise<Outcome> {
+  const upcoming = await upcomingBookings(ctx);
+  if (upcoming.length === 0) return clear(T.noBookings());
+  if (upcoming.length === 1) return changeBooking(ctx, upcoming[0], req);
+  return save(T.chooseBooking('reschedule', upcoming), {
+    step: 'AWAITING_BOOKING_CHOICE',
+    purpose: 'reschedule',
+    bookingIds: upcoming.map((b) => b.id),
+    ...req,
+  });
+}
+
+async function answerBookingChoice(
+  ctx: Ctx,
+  state: Extract<State, { step: 'AWAITING_BOOKING_CHOICE' }>,
+  n: number | undefined,
+): Promise<Outcome> {
+  if (n === undefined || n < 1 || n > state.bookingIds.length) {
+    return keep(T.invalidChoice(state.bookingIds.length));
+  }
+  const booking = await loadBooking(ctx, state.bookingIds[n - 1]);
+  if (state.purpose === 'cancel') return cancelChosen(ctx, booking);
+  return changeBooking(ctx, booking, requestOf(state));
+}
+
+async function answerConfirm(ctx: Ctx, loaded: LoadedState | null, yes: boolean): Promise<Outcome> {
+  if (loaded?.state.step !== 'AWAITING_CANCEL_CONFIRM') return keep(T.nothingToChoose());
+  if (loaded.expired) return clear(T.confirmExpired());
+
+  const booking = await loadBooking(ctx, loaded.state.bookingId);
+  if (yes) return cancelChosen(ctx, booking);
+  if (!booking || booking.status !== 'CONFIRMED') return clear(T.alreadyCancelled());
+  return clear(T.kept(booking));
+}
+
+async function cancelChosen(ctx: Ctx, booking: BookingWithDetails | null): Promise<Outcome> {
+  if (!booking || booking.status !== 'CONFIRMED') return clear(T.alreadyCancelled());
+  if (booking.startsAt.getTime() <= ctx.now.getTime()) return clear(T.alreadyStarted());
+
+  const result = await cancelBooking(booking.id, { db: ctx.tx });
+  return clear(result.ok ? T.cancelled(result.booking) : T.alreadyCancelled());
+}
+
+/**
+ * Moves a chosen booking. A time or part of day without a date means the
+ * booking's own day; nothing at all asks when.
+ */
+async function changeBooking(ctx: Ctx, booking: BookingWithDetails | null, req: Request): Promise<Outcome> {
+  if (!booking || booking.status !== 'CONFIRMED') return clear(T.cannotChange());
+  if (booking.startsAt.getTime() <= ctx.now.getTime()) return clear(T.alreadyStarted());
+
+  const base = { purpose: 'reschedule', serviceId: booking.serviceId, bookingId: booking.id } as const;
+  const date = req.date ?? (req.time || req.window ? shopDate(booking.startsAt) : undefined);
+  if (!date) {
+    return save(T.askNewTime(booking), { step: 'AWAITING_DATE', ...base, time: req.time, window: req.window });
+  }
+  if (date < todayInShop(ctx.now)) return save(T.datePassed(), { step: 'AWAITING_DATE', ...base });
+
+  return offer(ctx, { ...base, date, time: req.time, window: req.window });
+}
+
+// ------------------------------------------------------------- re-asking
+
+/** Repeats the pending question when a message doesn't answer it. */
+async function reAsk(ctx: Ctx, state: State): Promise<Outcome> {
+  switch (state.step) {
+    case 'AWAITING_SERVICE':
+      return keep(T.askService(await listServices(ctx)));
+    case 'AWAITING_DATE': {
+      if (state.purpose === 'book') return keep(T.askDate());
+      const booking = state.bookingId === undefined ? null : await loadBooking(ctx, state.bookingId);
+      return booking?.status === 'CONFIRMED' ? keep(T.askNewTime(booking)) : clear(T.cannotChange());
+    }
+    case 'AWAITING_SLOT_CHOICE':
+      return keep(T.invalidChoice(state.offers.length));
+    case 'AWAITING_BOOKING_CHOICE':
+      return keep(T.invalidChoice(state.bookingIds.length));
+    case 'AWAITING_CANCEL_CONFIRM': {
+      const booking = await loadBooking(ctx, state.bookingId);
+      return booking?.status === 'CONFIRMED' ? keep(T.confirmCancelAgain(booking)) : clear(T.alreadyCancelled());
+    }
+  }
+}
+
+// --------------------------------------------------------------- helpers
+
+function hasRequest(r: Request): boolean {
+  return Boolean(r.date || r.time || r.window);
+}
+
+function requestOf(r: Request): Request {
+  return { date: r.date, time: r.time, window: r.window };
+}
+
+function offerRequestOf(state: SlotChoiceState): OfferRequest {
+  const { purpose, serviceId, bookingId, date, time, window } = state;
+  return { purpose, serviceId, bookingId, date, time, window };
+}
+
+async function serviceIdFor(ctx: Ctx, key: ServiceKey | undefined): Promise<number | undefined> {
+  if (!key) return undefined;
+  const service = await ctx.tx.service.findUnique({ where: { name: SERVICE_NAMES[key] } });
+  if (!service) throw new Error(`service "${SERVICE_NAMES[key]}" is not in the database (run the seed)`);
+  return service.id;
+}
+
+function listServices(ctx: Ctx) {
+  return ctx.tx.service.findMany({ orderBy: { id: 'asc' } });
+}
+
+/** One of this customer's bookings (never another customer's). */
+function loadBooking(ctx: Ctx, id: number): Promise<BookingWithDetails | null> {
+  return ctx.tx.booking.findFirst({
+    where: { id, customerId: ctx.customer.id },
+    include: { barber: true, service: true },
+  });
+}
+
+function upcomingBookings(ctx: Ctx): Promise<BookingWithDetails[]> {
+  return ctx.tx.booking.findMany({
+    where: { customerId: ctx.customer.id, status: 'CONFIRMED', startsAt: { gt: ctx.now } },
+    orderBy: { startsAt: 'asc' },
+    include: { barber: true, service: true },
+  });
+}
+
+function unexpected(fn: string, reason: string): Outcome {
+  console.error(`[conversation] unexpected ${fn} failure: ${reason}`);
+  return clear(T.error());
+}

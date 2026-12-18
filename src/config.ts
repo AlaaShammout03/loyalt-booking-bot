@@ -9,6 +9,10 @@ const envSchema = z.object({
   TELEGRAM_WEBHOOK_SECRET: z
     .string()
     .regex(/^[A-Za-z0-9_-]{1,256}$/, 'use 1-256 characters from A-Z, a-z, 0-9, _ and -'),
+  // Any OpenAI-compatible chat API that supports JSON mode (Groq by default).
+  LLM_API_KEY: z.string().min(1),
+  LLM_BASE_URL: z.string().url(),
+  LLM_MODEL: z.string().min(1),
 });
 
 const parsed = envSchema.safeParse(process.env);

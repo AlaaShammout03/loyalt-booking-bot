@@ -10,19 +10,22 @@ import { CLOSE_HOUR, OPEN_HOUR, SLOT_MINUTES, WINDOWS, parseShopDate, type TimeW
  * first).
  *
  * This is for offering times; createBooking re-checks at insert time.
+ * `ignoreBookingId` treats that booking as already gone, for offering new
+ * times to a booking that is being moved.
  */
 export async function getFreeSlots(
   date: string,
   serviceId: number,
   window?: TimeWindow,
-  opts: ClockOptions = {},
+  opts: ClockOptions & { ignoreBookingId?: number } = {},
 ): Promise<GetFreeSlotsResult> {
   const now = (opts.now ?? new Date()).getTime();
+  const db = opts.db ?? prisma;
 
   const day = parseShopDate(date);
   if (!day) return fail('invalid_date');
 
-  const service = await prisma.service.findUnique({ where: { id: serviceId } });
+  const service = await db.service.findUnique({ where: { id: serviceId } });
   if (!service) return fail('unknown_service');
 
   const open = day.set({ hour: OPEN_HOUR });
@@ -31,10 +34,12 @@ export async function getFreeSlots(
   const to = window ? day.set({ hour: WINDOWS[window].to }) : close;
 
   const [barbers, bookings] = await Promise.all([
-    prisma.barber.findMany({ orderBy: { id: 'asc' } }),
-    prisma.booking.findMany({
+    db.barber.findMany({ orderBy: { id: 'asc' } }),
+    db.booking.findMany({
       where: {
         status: 'CONFIRMED',
+        // A reschedule may move a booking into time that overlaps its own slot.
+        ...(opts.ignoreBookingId !== undefined && { id: { not: opts.ignoreBookingId } }),
         startsAt: { lt: close.toJSDate() },
         endsAt: { gt: open.toJSDate() },
       },

@@ -4,8 +4,9 @@ import { createApp } from '../../src/app';
 import { BackgroundTasks } from '../../src/background';
 import { TELEGRAM_SECRET_HEADER, TelegramAdapter } from '../../src/channels/telegram';
 import { prisma } from '../../src/db';
-import { PLACEHOLDER_REPLY } from '../../src/messaging/reply';
+import { T } from '../../src/conversation/templates';
 import { resetDb } from '../helpers/db';
+import { FakeParser } from '../helpers/fake-parser';
 
 const SECRET = 'test-secret';
 const CHAT_ID = 5555;
@@ -20,7 +21,8 @@ beforeEach(async () => {
   adapter = new TelegramAdapter({ botToken: 'test-token', webhookSecret: SECRET });
   send = vi.spyOn(adapter, 'send').mockResolvedValue();
   tasks = new BackgroundTasks();
-  app = createApp({ telegram: adapter, tasks });
+  // These tests are about the webhook, not the conversation: every message reads as "other".
+  app = createApp({ telegram: adapter, tasks, parser: new FakeParser({ intent: 'other' }) });
 });
 afterEach(() => {
   vi.restoreAllMocks();
@@ -62,7 +64,7 @@ describe('POST /webhook/telegram', () => {
 
       expect(await countMessages('IN')).toBe(1);
       expect(send).toHaveBeenCalledTimes(1);
-      expect(send).toHaveBeenCalledWith(String(CHAT_ID), PLACEHOLDER_REPLY);
+      expect(send).toHaveBeenCalledWith(String(CHAT_ID), T.help());
       expect(await countMessages('OUT')).toBe(1);
     });
 
@@ -126,7 +128,7 @@ describe('POST /webhook/telegram', () => {
       const messages = await prisma.message.findMany({ orderBy: { id: 'asc' } });
       expect(messages).toMatchObject([
         { direction: 'IN', channel: 'telegram', externalMessageId: '777:1', customerId: customer.id },
-        { direction: 'OUT', channel: 'telegram', externalMessageId: null, customerId: customer.id, text: PLACEHOLDER_REPLY },
+        { direction: 'OUT', channel: 'telegram', externalMessageId: null, customerId: customer.id, text: T.help() },
       ]);
     });
 

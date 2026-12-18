@@ -1,8 +1,16 @@
-import type { Barber, Booking, Service } from '@prisma/client';
+import type { Barber, Booking, Prisma, Service } from '@prisma/client';
 
-/** "Now" is injectable so tests (and callers) control time. Defaults to the real clock. */
+/**
+ * Options every booking function takes.
+ *
+ * `now` is injectable so tests (and callers) control time; it defaults to the
+ * real clock. `db` runs the call inside the caller's transaction (the
+ * conversation does this, so the booking and its state change commit
+ * together); without it each call uses its own transaction.
+ */
 export interface ClockOptions {
   now?: Date;
+  db?: Prisma.TransactionClient;
 }
 
 export type BookingWithDetails = Booking & { barber: Barber; service: Service };

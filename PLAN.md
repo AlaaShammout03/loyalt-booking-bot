@@ -156,7 +156,8 @@ ALTER TABLE "Booking"
 
 - "Can I come tomorrow at 6?" → ask service if missing → if 18:00 is free, offer it plus the nearest 2 alternatives as numbered options → save them in `ConversationState`.
 - Customer replies "1" or "6pm" → re-check that the slot is free → create booking → "Booked: Haircut with Ali, Thu 17 Dec, 18:00–18:30. Reply 'change' or 'cancel' anytime."
-- "Cancel" → if they have one upcoming booking, cancel it. If several, list them numbered and ask which.
+- "Cancel" → if they have one upcoming booking, ask "Cancel …? Reply yes or no", then cancel on yes. If several, list them numbered and ask which.
+- Bare numbers and simple commands ("cancel", "change", "my bookings", "help") are handled in code, without the LLM.
 - "Change to Saturday evening" → offer slots → choose → reschedule.
 
 ## Channel adapter
@@ -196,7 +197,7 @@ interface ChannelAdapter {
 - [ ] Cancelled booking frees its slot
 - [ ] Reschedule keeps the old booking if the new slot fails
 - [ ] Free-slot search skips taken slots and uses the other barber when one is busy
-- [ ] Parser: mock the LLM; invalid JSON falls back safely
+- [x] Parser: mock the LLM; invalid JSON falls back safely
 
 ## Build order
 

@@ -15,7 +15,7 @@ SELECT pg_advisory_xact_lock(hashtext('booking-day:2027-03-10'));
 Two bookings for the same day therefore run one after the other, and the second gets an immediate "slot taken" (SQLSTATE 23P01). The lock is safe for two reasons:
 
 - A booking never spans two days, because the shop closes at 22:00.
-- Each transaction takes only this one lock, so two transactions can never take locks in opposite orders.
+- Each transaction takes only this one day lock, so two transactions can never take day locks in opposite orders. (A chat message also holds its customer's lock, always taken first; see decision 12.)
 
 **Trade-off:** bookings for different barbers on the same day also wait for each other. Each wait lasts one short transaction, which is fine for a two-barber shop. A lock per barber per day would let them run in parallel. But a booking for "any barber" tries several barbers, so it would need several locks, and two transactions could take them in opposite orders and deadlock.
 
@@ -80,3 +80,82 @@ Background replies are tracked (`src/background.ts`) so tests can wait for them 
 ## 9. Outgoing messages are logged after they are sent
 
 `sendAndLog` writes the OUT row only once the channel accepts the message. So the log shows what customers actually received, not what we tried to send.
+
+# Conversation
+
+The code is in `src/conversation/`, `src/understanding/` and `src/messaging/reply.ts`. The tests are in `test/conversation/` and `test/understanding/`.
+
+## 10. The LLM reads the message; our code decides and writes every reply
+
+The LLM's only job is to turn a message into a small JSON object: intent, date, time, part of day, service, option number. It runs in JSON mode (`response_format: json_object`), and Zod checks the result. `null` counts as "not given". A date that doesn't exist or a 12-hour time is rejected. Anything else that fails throws `ParseError`. The customer then gets "Sorry, I didn't get that", and their saved state is left alone.
+
+Everything after that is our code:
+- which times are free (`getFreeSlots`)
+- which three to offer
+- whether a choice is valid
+- the booking itself, which the database re-checks
+
+Every reply is a template in `src/conversation/templates.ts`, filled from database rows. A confirmation therefore always names the booking that was actually saved.
+
+The provider is set by `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`. Any OpenAI-compatible API with JSON mode works. The default is Groq with `openai/gpt-oss-120b`. The prompt lists the next 14 days with their weekdays, because models are unreliable at working out what date "Saturday" is.
+
+"6" with no am/pm means 18:00. Our code does this conversion, not the LLM: the shop opens at 10:00, so an hour from 1 to 9 can only mean the evening.
+
+## 11. Simple commands skip the LLM
+
+Some messages are handled without the LLM. Before matching, the text is lowercased and trimmed, extra spaces are collapsed, and trailing punctuation is removed. It must then match one of these exactly:
+- a bare number
+- `cancel`, `change`, `reschedule`, `my bookings` and a few variants
+- `help`
+- `/start`
+- `yes` and `no`, but only while a cancel confirmation is pending
+
+These are the commonest messages, and they can't be misread. They're also instant, and they save LLM quota (Groq's free tier allows 100 requests a day for this model). Anything longer, such as "change to Saturday 7pm", still goes to the LLM.
+
+## 12. One message at a time per customer, in one transaction
+
+Each message is handled inside one transaction that first takes a transaction-scoped advisory lock on the customer:
+
+```sql
+SELECT pg_advisory_xact_lock(hashtext('conversation:42'));
+```
+
+The state is read, the LLM is called, the booking is made, and the new state is saved, all inside that transaction. So:
+
+- Two quick messages can't both act on the same offers. Two "1"s sent at once book once. The second one sees the cleared state and gets "nothing to choose".
+- The second message sees what the first one saved. If "1" arrives while the bot is still working out the offers, it picks from those offers.
+- A booking and its state change commit together. A booking can't exist without its offer being cleared, and an offer can't be cleared without its booking existing.
+
+To make this work, the booking functions accept the caller's transaction (`opts.db`). Inside a caller's transaction, their own transaction becomes a savepoint, so a failed reschedule still rolls back cleanly. The reply is sent after the commit.
+
+**Lock order:** the customer lock always comes first, then at most one day lock (decision 1). So two message transactions can't deadlock. Staff bookings take only the day lock.
+
+**Trade-off:** the transaction stays open, holding one database connection, while the LLM reads the message. That is at most about 16 seconds: an 8-second timeout and one retry. The next message from the same customer waits for it, which is the point. If one customer sent more messages at once than the pool has connections, other customers would wait until those cleared. At this shop's scale that is acceptable. A bigger deployment would move the LLM call before the lock and accept that two messages might be handled out of order.
+
+## 13. Saved state expires after 30 minutes
+
+Offers, open questions, booking lists and cancel confirmations all expire 30 minutes after they're saved. An old question then can't capture a much later message.
+
+When an expired offer is chosen, nothing is booked. The customer gets fresh offers for the same request instead. When an expired cancel confirmation gets a "yes", nothing is cancelled.
+
+The expiry time is stored in the state itself, from the injected clock, so tests can control it.
+
+## 14. Cancelling one booking asks first
+
+With one upcoming booking, "cancel" asks "Cancel Haircut with Ali, Wed 10 Mar, 18:00–18:30? Reply yes or no." It cancels only on "yes". If the LLM ever misread a message as a cancel, acting at once would lose a booking, and this costs one extra reply.
+
+With several bookings, the customer picks one by number, and that choice is the confirmation.
+
+## 15. Offers: the requested time plus the nearest ones; a choice takes any free barber
+
+The bot offers at most three times:
+- With a time asked for: that time first if it's free, then the nearest free times. On equal distance, the earlier time goes first.
+- With a part of day asked for: the first three free times in it.
+- Otherwise: the first three free times that day.
+
+A reply that names a time ("6pm") picks that offer if it's on the list. If it isn't, the bot offers times around the new time instead.
+
+Offers show times only, not barbers. A choice books any barber free at that time, so if Ali was taken after the offer but Omar is free, the customer still gets the time they picked. If no barber is free any more, the bot says so and offers fresh times.
+
+When moving a booking, its own slot doesn't count as busy (`getFreeSlots`' `ignoreBookingId`), and its current time isn't offered.
+

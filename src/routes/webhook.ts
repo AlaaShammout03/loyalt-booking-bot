@@ -1,9 +1,12 @@
+import type { Customer } from '@prisma/client';
 import type { RequestHandler } from 'express';
 import type { BackgroundTasks } from '../background';
 import type { ChannelAdapter } from '../channels/types';
 import { logInbound } from '../messaging/inbound';
 import { sendAndLog } from '../messaging/outbound';
-import { replyTo } from '../messaging/reply';
+
+/** Works out the reply to one incoming message (the conversation). */
+export type ReplyFn = (customer: Customer, text: string) => Promise<string>;
 
 /**
  * Webhook handler for any channel.
@@ -17,7 +20,7 @@ import { replyTo } from '../messaging/reply';
  * The reply runs after the 200 goes out, so a slow reply never makes the
  * channel resend the message.
  */
-export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks): RequestHandler {
+export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks, reply: ReplyFn): RequestHandler {
   return async (req, res) => {
     if (!adapter.verify(req)) {
       res.sendStatus(401);
@@ -44,7 +47,7 @@ export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks):
 
     const { customer } = logged;
     tasks.run(`reply to ${adapter.channel} message ${incoming.externalMessageId}`, async () => {
-      const text = await replyTo(customer, incoming.text);
+      const text = await reply(customer, incoming.text);
       await sendAndLog(adapter, customer, text);
     });
   };

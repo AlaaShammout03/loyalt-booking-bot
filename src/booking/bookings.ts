@@ -20,6 +20,26 @@ const withDetails = { barber: true, service: true } as const;
 const MAX_DEADLOCK_RETRIES = 5;
 
 /**
+ * Runs `fn` as one unit of work. With no `db`, that is a new transaction.
+ * Inside a caller's transaction it is a savepoint instead (Prisma has no
+ * nested transactions): if `fn` throws, only its own writes are undone and
+ * the caller's transaction carries on.
+ */
+async function inTransaction<T>(db: Tx | undefined, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  if (!db) return prisma.$transaction(fn);
+
+  await db.$executeRaw`SAVEPOINT nested_unit`;
+  try {
+    const result = await fn(db);
+    await db.$executeRaw`RELEASE SAVEPOINT nested_unit`;
+    return result;
+  } catch (err) {
+    await db.$executeRaw`ROLLBACK TO SAVEPOINT nested_unit`;
+    throw err;
+  }
+}
+
+/**
  * Inserts the booking with the first barber the database accepts.
  *
  * There is deliberately no "is it free?" read first: the booking_no_overlap
@@ -94,8 +114,9 @@ export async function createBooking(
   opts: ClockOptions = {},
 ): Promise<CreateBookingResult> {
   const now = opts.now ?? new Date();
+  const db = opts.db ?? prisma;
 
-  const service = await prisma.service.findUnique({ where: { id: input.serviceId } });
+  const service = await db.service.findUnique({ where: { id: input.serviceId } });
   if (!service) return fail('unknown_service');
 
   const problem = checkStart(input.startsAt, service.durationMin, now);
@@ -103,15 +124,15 @@ export async function createBooking(
 
   let barberIds: number[];
   if (input.barberId !== undefined) {
-    const barber = await prisma.barber.findUnique({ where: { id: input.barberId } });
+    const barber = await db.barber.findUnique({ where: { id: input.barberId } });
     if (!barber) return fail('unknown_barber');
     barberIds = [barber.id];
   } else {
-    const barbers = await prisma.barber.findMany({ orderBy: { id: 'asc' }, select: { id: true } });
+    const barbers = await db.barber.findMany({ orderBy: { id: 'asc' }, select: { id: true } });
     barberIds = barbers.map((b) => b.id);
   }
 
-  return prisma.$transaction(async (tx) => {
+  return inTransaction(opts.db, async (tx) => {
     const placed = await placeBooking(tx, {
       customerId: input.customerId,
       service,
@@ -133,18 +154,22 @@ export async function createBooking(
  * Cancels a confirmed booking, which frees its slot. The conditional update
  * means two concurrent cancels cannot both report success.
  */
-export async function cancelBooking(bookingId: number): Promise<CancelBookingResult> {
-  const { count } = await prisma.booking.updateMany({
+export async function cancelBooking(
+  bookingId: number,
+  opts: Pick<ClockOptions, 'db'> = {},
+): Promise<CancelBookingResult> {
+  const db = opts.db ?? prisma;
+  const { count } = await db.booking.updateMany({
     where: { id: bookingId, status: 'CONFIRMED' },
     data: { status: 'CANCELLED' },
   });
 
   if (count === 0) {
-    const exists = await prisma.booking.findUnique({ where: { id: bookingId }, select: { id: true } });
+    const exists = await db.booking.findUnique({ where: { id: bookingId }, select: { id: true } });
     return fail(exists ? 'already_cancelled' : 'not_found');
   }
 
-  const booking = await prisma.booking.findUniqueOrThrow({
+  const booking = await db.booking.findUniqueOrThrow({
     where: { id: bookingId },
     include: withDetails,
   });
@@ -175,7 +200,7 @@ export async function rescheduleBooking(
   const now = opts.now ?? new Date();
 
   try {
-    return await prisma.$transaction(async (tx): Promise<RescheduleBookingResult> => {
+    return await inTransaction(opts.db, async (tx): Promise<RescheduleBookingResult> => {
       const locked = await tx.$queryRaw<{ id: number }[]>`
         SELECT id FROM "Booking" WHERE id = ${bookingId} FOR UPDATE`;
       if (locked.length === 0) return fail('not_found');
