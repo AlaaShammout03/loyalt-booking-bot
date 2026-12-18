@@ -53,6 +53,9 @@ const templates = {
 
   fallback: () => `Sorry, I didn't get that. Try: ${EXAMPLE}.`,
 
+  /** The LLM is down or rate limited: rewording won't help, waiting will. */
+  unavailable: () => `Sorry, I can't read messages right now. Please try again in a minute.`,
+
   error: () => `Sorry, something went wrong on our side. Please try again.`,
 
   askService: (services: Service[]) =>

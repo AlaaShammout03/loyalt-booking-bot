@@ -3,6 +3,7 @@ import { createBooking } from '../../src/booking';
 import { matchShortcut } from '../../src/conversation/shortcuts';
 import { T } from '../../src/conversation/templates';
 import { prisma } from '../../src/db';
+import { ParseError } from '../../src/understanding/parser';
 import { DAY, NOW, at, dubai, resetDb, seedFixtures, type Fixtures } from '../helpers/db';
 import { FakeParser, chat, minutesAfter, stateOf } from '../helpers/fake-parser';
 
@@ -136,7 +137,7 @@ describe('with the conversation', () => {
     });
 
     it('that the LLM cannot read, while offers are waiting: the same', async () => {
-      parser.fail('?!?! blah');
+      parser.fail('?!?! blah', new ParseError('not JSON'));
       await say(BOOK_6PM);
 
       expect(await say('?!?! blah')).toBe(PICK_1_TO_3);

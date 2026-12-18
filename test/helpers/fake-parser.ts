@@ -2,7 +2,7 @@ import type { Customer } from '@prisma/client';
 import { prisma } from '../../src/db';
 import { replyTo } from '../../src/messaging/reply';
 import type { Intent } from '../../src/understanding/intent';
-import type { MessageParser } from '../../src/understanding/parser';
+import { ParserUnavailableError, type MessageParser } from '../../src/understanding/parser';
 import { NOW } from './db';
 
 interface Gate {
@@ -28,7 +28,7 @@ export class FakeParser implements MessageParser {
     return this;
   }
 
-  fail(text: string, error = new Error('LLM is down')): this {
+  fail(text: string, error: Error = new ParserUnavailableError('LLM is down')): this {
     this.answers.set(text, error);
     return this;
   }

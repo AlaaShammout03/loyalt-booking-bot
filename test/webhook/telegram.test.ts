@@ -183,6 +183,22 @@ describe('POST /webhook/telegram', () => {
       expect(send).toHaveBeenCalledTimes(1);
     });
 
+    it('when working out the reply fails, the customer is told to try again', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const real = prisma.$transaction.bind(prisma);
+      vi.spyOn(prisma, '$transaction')
+        .mockImplementationOnce(real as typeof prisma.$transaction) // logging the message
+        .mockRejectedValueOnce(new Error('database went away')); // the conversation
+
+      const res = await post(textUpdate());
+      await tasks.drain();
+
+      expect(res.status).toBe(200);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(String(CHAT_ID), T.error());
+      expect(await countMessages('OUT')).toBe(1);
+    });
+
     it('a failed send still returns 200 and logs no outgoing message', async () => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       send.mockRejectedValueOnce(new Error('Telegram is down'));

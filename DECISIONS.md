@@ -75,7 +75,9 @@ Telegram resends an update when it doesn't get a 2xx quickly. So the webhook log
 | Logged | 200 | Reply follows in the background |
 | Logging failed (e.g. DB down) | 500 | Nothing has happened yet, so Telegram's retry is safe and the message isn't lost |
 
-**Trade-off:** if the reply fails after the 200, Telegram won't resend, and a resend would be dropped as a duplicate anyway. The customer gets no answer to that message. The error is logged.
+If working out the reply fails (the database went away, for example), its transaction has rolled back, so nothing was booked or changed. The customer gets "Sorry, something went wrong on our side. Please try again."
+
+**Trade-off:** if sending the reply fails, or the server stops between the 200 and the reply, Telegram won't resend, and a resend would be dropped as a duplicate anyway. The customer gets no answer to that message. Errors are logged.
 
 Background replies are tracked (`src/background.ts`) so tests can wait for them without sleeping, and the server finishes them before it shuts down.
 
@@ -90,6 +92,8 @@ The code is in `src/conversation/`, `src/understanding/` and `src/messaging/repl
 ## 10. The LLM reads the message; our code decides and writes every reply
 
 The LLM's only job is to turn a message into a small JSON object: intent, date, time, part of day, service, option number. It runs in JSON mode (`response_format: json_object`), and Zod checks the result. `null` counts as "not given". A date that doesn't exist or a 12-hour time is rejected. Anything else that fails throws `ParseError`. The customer then gets "Sorry, I didn't get that", and their saved state is left alone.
+
+If the LLM doesn't answer at all (down, rate limited, or past the 10-second deadline), rewording wouldn't help. So the reply is different: "Sorry, I can't read messages right now. Please try again in a minute." Numbers and simple commands (decision 11) keep working, because they don't need the LLM.
 
 Everything after that is our code:
 - which times are free (`getFreeSlots`)
@@ -133,7 +137,7 @@ To make this work, the booking functions accept the caller's transaction (`opts.
 
 **Lock order:** the customer lock always comes first, then the day locks: one for a new booking, or two in date order for a reschedule (decision 1). Booking rows are changed only after that. So two message transactions can't deadlock on these locks. Staff bookings take only the day lock.
 
-**Trade-off:** the transaction stays open, holding one database connection, while the LLM reads the message. That is at most about 16 seconds: an 8-second timeout and one retry. The next message from the same customer waits for it, which is the point. If one customer sent more messages at once than the pool has connections, other customers would wait until those cleared. At this shop's scale that is acceptable. A bigger deployment would move the LLM call before the lock and accept that two messages might be handled out of order.
+**Trade-off:** the transaction stays open, holding one database connection, while the LLM reads the message. That is at most 10 seconds: one deadline covers the whole LLM call, with no retries. (The client's own retry would sleep for as long as a 429's `Retry-After` says, up to a minute, still holding the connection.) The next message from the same customer waits for it, which is the point. If one customer sent more messages at once than the pool has connections, other customers would wait until those cleared. At this shop's scale that is acceptable. A bigger deployment would move the LLM call before the lock and accept that two messages might be handled out of order.
 
 ## 13. Saved state expires after 30 minutes
 

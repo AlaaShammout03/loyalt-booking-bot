@@ -2,6 +2,7 @@ import type { Customer } from '@prisma/client';
 import type { RequestHandler } from 'express';
 import type { BackgroundTasks } from '../background';
 import type { ChannelAdapter } from '../channels/types';
+import { T } from '../conversation/templates';
 import { logInbound } from '../messaging/inbound';
 import { sendAndLog } from '../messaging/outbound';
 
@@ -18,7 +19,8 @@ export type ReplyFn = (customer: Customer, text: string) => Promise<string>;
  *        retry is safe, and the duplicate check catches any repeat.
  *
  * The reply runs after the 200 goes out, so a slow reply never makes the
- * channel resend the message.
+ * channel resend the message. If working it out fails, nothing was saved, and
+ * the customer is told to try again rather than left without an answer.
  */
 export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks, reply: ReplyFn): RequestHandler {
   return async (req, res) => {
@@ -47,7 +49,10 @@ export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks, 
 
     const { customer } = logged;
     tasks.run(`reply to ${adapter.channel} message ${incoming.externalMessageId}`, async () => {
-      const text = await reply(customer, incoming.text);
+      const text = await reply(customer, incoming.text).catch((err: unknown) => {
+        console.error(`[webhook:${adapter.channel}] no reply for message ${incoming.externalMessageId}:`, err);
+        return T.error();
+      });
       await sendAndLog(adapter, customer, text);
     });
   };

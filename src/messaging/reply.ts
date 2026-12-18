@@ -1,9 +1,9 @@
 import type { Customer } from '@prisma/client';
-import { respond, respondToUnreadable, type Ctx } from '../conversation/flow';
+import { respond, respondToUnavailable, respondToUnreadable, type Ctx } from '../conversation/flow';
 import { matchShortcut, type Shortcut } from '../conversation/shortcuts';
 import { clearState, loadState, saveState } from '../conversation/state';
 import { prisma } from '../db';
-import type { MessageParser } from '../understanding/parser';
+import { ParseError, type MessageParser } from '../understanding/parser';
 
 export interface ReplyDeps {
   parser: MessageParser;
@@ -13,8 +13,8 @@ export interface ReplyDeps {
 
 /**
  * Generous on purpose: the transaction stays open while the LLM reads the
- * message (up to ~16s with one retry), and a second message from the same
- * customer waits for the first one to finish.
+ * message (10s at most), and further messages from the same customer wait for
+ * the earlier ones to finish.
  */
 const TRANSACTION_OPTIONS = { timeout: 60_000, maxWait: 10_000 };
 
@@ -47,7 +47,9 @@ export async function replyTo(customer: Customer, text: string, deps: ReplyDeps)
       } catch (err) {
         // The saved state is left alone, so pending offers survive.
         console.error(`[conversation] could not read message from customer ${customer.id}:`, err);
-        return (await respondToUnreadable(ctx, loaded)).reply;
+        const outcome =
+          err instanceof ParseError ? await respondToUnreadable(ctx, loaded) : await respondToUnavailable(ctx, loaded);
+        return outcome.reply;
       }
     }
 

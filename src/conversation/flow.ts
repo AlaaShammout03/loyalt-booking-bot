@@ -435,6 +435,16 @@ export async function respondToUnreadable(ctx: Ctx, loaded: LoadedState | null):
   return keep(T.fallback());
 }
 
+/**
+ * The LLM gave no answer, so nothing typed freely can be read for now.
+ * Numbers don't need it, so a waiting choice can still be answered.
+ */
+export async function respondToUnavailable(ctx: Ctx, loaded: LoadedState | null): Promise<Outcome> {
+  const live = loaded && !loaded.expired ? loaded.state : null;
+  if (!live || !isNumberedChoice(live)) return keep(T.unavailable());
+  return keep(`${T.unavailable()}\n${(await reAsk(ctx, live)).reply}`);
+}
+
 /** Repeats the pending question when a message doesn't answer it. */
 async function reAsk(ctx: Ctx, state: State): Promise<Outcome> {
   switch (state.step) {

@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { T } from '../../src/conversation/templates';
 import { prisma } from '../../src/db';
+import { ParseError } from '../../src/understanding/parser';
 import { DAY, resetDb, seedFixtures, type Fixtures } from '../helpers/db';
 import { FakeParser, chat, stateOf } from '../helpers/fake-parser';
 
@@ -29,19 +30,28 @@ describe('the LLM failing', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  it('replies with the fallback and saves nothing', async () => {
-    parser.fail('can I come tmrw');
+  it('not understood: replies with the fallback and saves nothing', async () => {
+    parser.fail('can I come tmrw', new ParseError('not JSON'));
 
     expect(await say('can I come tmrw')).toBe(T.fallback());
     expect(await stateOf(f.customer.id)).toBeNull();
     expect(console.error).toHaveBeenCalled();
   });
 
-  it('keeps pending offers and says how to choose, so the customer can still choose', async () => {
+  it('unavailable: says to try again in a minute, not to reword the message', async () => {
+    parser.fail('can I come tmrw');
+
+    expect(await say('can I come tmrw')).toBe(T.unavailable());
+    expect(T.unavailable()).toContain('try again in a minute');
+    expect(await stateOf(f.customer.id)).toBeNull();
+    expect(console.error).toHaveBeenCalled();
+  });
+
+  it('unavailable while offers are waiting: says so, and that a number still works', async () => {
     parser.fail('hmm which is best');
     await say(BOOK_6PM);
 
-    expect(await say('hmm which is best')).toBe(T.invalidChoice(3));
+    expect(await say('hmm which is best')).toBe(`${T.unavailable()}\n${T.invalidChoice(3)}`);
     expect(await stateOf(f.customer.id)).toMatchObject({ step: 'AWAITING_SLOT_CHOICE' });
     expect(await say('1')).toBe(BOOKED_6PM);
   });
