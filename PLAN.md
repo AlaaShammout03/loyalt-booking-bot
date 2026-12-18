@@ -188,15 +188,15 @@ interface ChannelAdapter {
 
 ## Tests (Vitest, real test database)
 
-- [ ] Overlapping booking for the same barber is rejected
-- [ ] Back-to-back bookings (10:00–10:30, then 10:30) are allowed
-- [ ] **Same-second race:** two `createBooking` calls in `Promise.all` for the same barber and slot → exactly one succeeds
-- [ ] **Duplicate message:** the same webhook payload posted twice → one booking, one inbound message row
-- [ ] Before 10:00, after 22:00, and a 60-min service at 21:30 are rejected
-- [ ] Times in the past are rejected
-- [ ] Cancelled booking frees its slot
-- [ ] Reschedule keeps the old booking if the new slot fails
-- [ ] Free-slot search skips taken slots and uses the other barber when one is busy
+- [x] Overlapping booking for the same barber is rejected
+- [x] Back-to-back bookings (10:00–10:30, then 10:30) are allowed
+- [x] **Same-second race:** two `createBooking` calls in `Promise.all` for the same barber and slot → exactly one succeeds
+- [x] **Duplicate message:** the same webhook payload posted twice → one booking, one inbound message row
+- [x] Before 10:00, after 22:00, and a 60-min service at 21:30 are rejected
+- [x] Times in the past are rejected
+- [x] Cancelled booking frees its slot
+- [x] Reschedule keeps the old booking if the new slot fails
+- [x] Free-slot search skips taken slots and uses the other barber when one is busy
 - [x] Parser: mock the LLM; invalid JSON falls back safely
 
 ## Build order
