@@ -15,7 +15,9 @@ SELECT pg_advisory_xact_lock(hashtext('booking-day:2027-03-10'));
 Two bookings for the same day therefore run one after the other, and the second gets an immediate "slot taken" (SQLSTATE 23P01). The lock is safe for two reasons:
 
 - A booking never spans two days, because the shop closes at 22:00.
-- Each transaction takes only this one day lock, so two transactions can never take day locks in opposite orders. (A chat message also holds its customer's lock, always taken first; see decision 12.)
+- Every transaction takes its day locks in the same order, and before it changes any booking. A new booking needs one day. A reschedule needs two, the old day and the new one, and takes them sorted by date. (A chat message also holds its customer's lock, always taken first; see decision 12.)
+
+**Why "before it changes any booking" matters.** A reschedule first cancels the old booking, then inserts the new one. It used to take the day lock between those two steps, and that could deadlock. Another customer booking the slot being left held the day lock and waited in the exclusion check for the uncommitted cancel, while the reschedule waited for the day lock. `test/booking/reschedule-race.test.ts` forces that order; it failed with 40P01 until the locks moved to the start.
 
 **Trade-off:** bookings for different barbers on the same day also wait for each other. Each wait lasts one short transaction, which is fine for a two-barber shop. A lock per barber per day would let them run in parallel. But a booking for "any barber" tries several barbers, so it would need several locks, and two transactions could take them in opposite orders and deadlock.
 
@@ -129,7 +131,7 @@ The state is read, the LLM is called, the booking is made, and the new state is 
 
 To make this work, the booking functions accept the caller's transaction (`opts.db`). Inside a caller's transaction, their own transaction becomes a savepoint, so a failed reschedule still rolls back cleanly. The reply is sent after the commit.
 
-**Lock order:** the customer lock always comes first, then at most one day lock (decision 1). So two message transactions can't deadlock. Staff bookings take only the day lock.
+**Lock order:** the customer lock always comes first, then the day locks: one for a new booking, or two in date order for a reschedule (decision 1). Booking rows are changed only after that. So two message transactions can't deadlock on these locks. Staff bookings take only the day lock.
 
 **Trade-off:** the transaction stays open, holding one database connection, while the LLM reads the message. That is at most about 16 seconds: an 8-second timeout and one retry. The next message from the same customer waits for it, which is the point. If one customer sent more messages at once than the pool has connections, other customers would wait until those cleared. At this shop's scale that is acceptable. A bigger deployment would move the LLM call before the lock and accept that two messages might be handled out of order.
 

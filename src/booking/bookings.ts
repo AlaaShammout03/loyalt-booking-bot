@@ -40,6 +40,27 @@ async function inTransaction<T>(db: Tx | undefined, fn: (tx: Tx) => Promise<T>):
 }
 
 /**
+ * Takes a transaction-scoped advisory lock on the shop-local day of each
+ * start time. Everything that inserts a booking takes it first.
+ *
+ * Without it, concurrent inserts for the same barber and time can deadlock
+ * inside the constraint check (see isDeadlock), and Postgres takes
+ * deadlock_timeout (1s) to notice. With it, same-day inserts queue up and the
+ * later one gets a clean 23P01 straight away. A booking never spans two days.
+ *
+ * Two rules keep the locks themselves from deadlocking:
+ *  - take them before changing any Booking row: an insert holding the day lock
+ *    waits for an uncommitted change to a row it overlaps;
+ *  - take every day needed in one call: they are locked in sorted order.
+ */
+async function lockDays(tx: Tx, starts: Date[]): Promise<void> {
+  const days = new Set(starts.map((s) => toShopTime(s).toISODate()));
+  for (const day of [...days].sort()) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking-day:${day}`}))`;
+  }
+}
+
+/**
  * Inserts the booking with the first barber the database accepts.
  *
  * There is deliberately no "is it free?" read first: the booking_no_overlap
@@ -48,15 +69,9 @@ async function inTransaction<T>(db: Tx | undefined, fn: (tx: Tx) => Promise<T>):
  * abort the surrounding transaction and stop us trying the next barber (or
  * rolling back a reschedule cleanly).
  *
- * Concurrent inserts for the same barber and time can deadlock inside the
- * constraint check (see isDeadlock), and Postgres takes deadlock_timeout
- * (1s) to notice. To avoid that, inserts first take a transaction-scoped
- * advisory lock on the shop-local day, so same-day inserts queue up and the
- * later one gets a clean 23P01 straight away. A booking never spans two
- * days, and each transaction takes only this one lock, so lock order cannot
- * deadlock. The constraint is still the guarantee; the lock only makes the
- * clash fast. The deadlock retry stays as a backstop for writers that skip
- * the lock.
+ * The caller must already hold the day lock (see lockDays). The constraint is
+ * the guarantee; the lock only makes a clash fast. The deadlock retry stays
+ * as a backstop for writers that skip the lock.
  */
 async function placeBooking(
   tx: Tx,
@@ -69,9 +84,6 @@ async function placeBooking(
   },
 ): Promise<{ ok: true; bookingId: number } | Failure<'slot_taken'>> {
   const endsAt = addMinutes(args.startsAt, args.service.durationMin);
-
-  const lockKey = `booking-day:${toShopTime(args.startsAt).toISODate()}`;
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
   for (const barberId of args.barberIds) {
     for (let attempt = 0; ; attempt++) {
@@ -133,6 +145,7 @@ export async function createBooking(
   }
 
   return inTransaction(opts.db, async (tx) => {
+    await lockDays(tx, [input.startsAt]);
     const placed = await placeBooking(tx, {
       customerId: input.customerId,
       service,
@@ -185,9 +198,9 @@ class RescheduleAborted extends Error {
 
 /**
  * Moves a booking to a new start time, same service and customer, preferring
- * the same barber. In one transaction: lock the old booking, cancel it, place
- * the new one. If the new one cannot be placed, everything rolls back and the
- * old booking stays exactly as it was.
+ * the same barber. In one transaction: lock the old and new days, lock the old
+ * booking, cancel it, place the new one. If the new one cannot be placed,
+ * everything rolls back and the old booking stays exactly as it was.
  *
  * The old booking is cancelled first so it can move into a time that overlaps
  * its own current slot (e.g. a 60-minute booking from 10:00 to 10:30).
@@ -201,9 +214,13 @@ export async function rescheduleBooking(
 
   try {
     return await inTransaction(opts.db, async (tx): Promise<RescheduleBookingResult> => {
-      const locked = await tx.$queryRaw<{ id: number }[]>`
-        SELECT id FROM "Booking" WHERE id = ${bookingId} FOR UPDATE`;
-      if (locked.length === 0) return fail('not_found');
+      // Day locks come before the row lock and the cancel (see lockDays). A
+      // booking's startsAt never changes, so reading it unlocked is safe; the
+      // status can change, so it is read again below, under the row lock.
+      const found = await tx.booking.findUnique({ where: { id: bookingId }, select: { startsAt: true } });
+      if (!found) return fail('not_found');
+      await lockDays(tx, [found.startsAt, newStartsAt]);
+      await tx.$queryRaw`SELECT id FROM "Booking" WHERE id = ${bookingId} FOR UPDATE`;
 
       const old = await tx.booking.findUniqueOrThrow({
         where: { id: bookingId },
