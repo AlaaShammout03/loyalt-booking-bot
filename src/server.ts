@@ -20,7 +20,12 @@ const parser = new LlmParser({
 
 const diary = { user: config.DIARY_USER, password: config.DIARY_PASSWORD };
 
-const server = createApp({ telegram, tasks, parser, diary }).listen(config.PORT, () => {
+const server = createApp({ telegram, tasks, parser, diary }).listen(config.PORT, (err?: Error) => {
+  // Express 5 calls this for a failed listen too, e.g. when the port is in use.
+  if (err) {
+    console.error(`Could not listen on port ${config.PORT}: ${err.message}`);
+    process.exit(1);
+  }
   console.log(`Server listening on http://localhost:${config.PORT}`);
 });
 

@@ -14,7 +14,7 @@ export type ReplyFn = (customer: Customer, text: string) => Promise<string>;
  *
  * Status codes, chosen so the channel retries only when a retry can help:
  *   401  not from the channel (bad or missing secret)
- *   200  handled, a duplicate, or nothing to handle (e.g. a sticker)
+ *   200  handled, a duplicate, or nothing to handle (e.g. a group chat)
  *   500  the message could not be logged. Nothing has happened yet, so a
  *        retry is safe, and the duplicate check catches any repeat.
  *
@@ -49,10 +49,12 @@ export function channelWebhook(adapter: ChannelAdapter, tasks: BackgroundTasks, 
 
     const { customer } = logged;
     tasks.run(`reply to ${adapter.channel} message ${incoming.externalMessageId}`, async () => {
-      const text = await reply(customer, incoming.text).catch((err: unknown) => {
-        console.error(`[webhook:${adapter.channel}] no reply for message ${incoming.externalMessageId}:`, err);
-        return T.error();
-      });
+      const text = incoming.isText
+        ? await reply(customer, incoming.text).catch((err: unknown) => {
+            console.error(`[webhook:${adapter.channel}] no reply for message ${incoming.externalMessageId}:`, err);
+            return T.error();
+          })
+        : T.textOnly();
       await sendAndLog(adapter, customer, text);
     });
   };

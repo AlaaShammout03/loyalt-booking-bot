@@ -5,7 +5,7 @@ import { BackgroundTasks } from '../../src/background';
 import { TELEGRAM_SECRET_HEADER, TelegramAdapter } from '../../src/channels/telegram';
 import { prisma } from '../../src/db';
 import { T } from '../../src/conversation/templates';
-import { resetDb } from '../helpers/db';
+import { DAY, NOW, resetDb, seedFixtures } from '../helpers/db';
 import { FakeParser } from '../helpers/fake-parser';
 
 const SECRET = 'test-secret';
@@ -86,6 +86,29 @@ describe('POST /webhook/telegram', () => {
       expect(await prisma.customer.count()).toBe(1);
     });
 
+    it('a choice delivered twice at the same moment books once', async () => {
+      await seedFixtures();
+      app = createApp({
+        telegram: adapter,
+        tasks,
+        parser: new FakeParser({ intent: 'book', service: 'haircut', date: DAY, time: '18:00' }),
+        diary: { user: 'staff', password: 'test-password' },
+        now: () => NOW,
+      });
+      await post(textUpdate({ messageId: 1, text: 'haircut tomorrow at 6pm' }));
+      await tasks.drain();
+
+      const choice = textUpdate({ messageId: 2, text: '1' });
+      await Promise.all([post(choice), post(choice)]);
+      await post(choice); // and once more, after it was handled
+      await tasks.drain();
+
+      expect(await prisma.booking.count()).toBe(1);
+      expect(await countMessages('IN')).toBe(2); // the request and the choice
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send).toHaveBeenLastCalledWith(String(CHAT_ID), expect.stringMatching(/^Booked: Haircut with Ali/));
+    });
+
     it('a different message from the same chat is not a duplicate', async () => {
       await post(textUpdate({ messageId: 1 }));
       await post(textUpdate({ messageId: 2 }));
@@ -147,14 +170,40 @@ describe('POST /webhook/telegram', () => {
   });
 
   describe('other updates and failures', () => {
-    it('a non-text update (sticker) returns 200 and does nothing', async () => {
-      const res = await post({
-        update_id: 1,
-        message: { message_id: 1, date: 1, chat: { id: CHAT_ID, type: 'private' }, sticker: { file_id: 'x' } },
-      });
+    const privateMessage = (content: object) => ({
+      update_id: 1,
+      message: { message_id: 1, date: 1, chat: { id: CHAT_ID, type: 'private' }, ...content },
+    });
+
+    it.each([
+      ['[photo]', { photo: [{ file_id: 'x' }], caption: 'haircut tomorrow 6pm' }],
+      ['[voice]', { voice: { file_id: 'x' } }],
+      ['[sticker]', { sticker: { file_id: 'x' } }],
+      ['[animation]', { animation: { file_id: 'x' }, document: { file_id: 'x' } }],
+    ])('a non-text message is logged as %s and gets "text only", once', async (logged, content) => {
+      await post(privateMessage(content));
+      const again = await post(privateMessage(content));
+      await tasks.drain();
+
+      expect(again.status).toBe(200);
+      const messages = await prisma.message.findMany({ orderBy: { id: 'asc' } });
+      expect(messages).toMatchObject([
+        { direction: 'IN', text: logged },
+        { direction: 'OUT', text: T.textOnly() },
+      ]);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a service message', privateMessage({ pinned_message: { message_id: 1 } })],
+      ['a group chat', { update_id: 1, message: { message_id: 1, date: 1, chat: { id: -100, type: 'group' }, text: 'cancel' } }],
+      ['an edited message', { update_id: 1, edited_message: privateMessage({ text: 'hi' }).message }],
+    ])('%s returns 200 and does nothing', async (_label, update) => {
+      const res = await post(update);
       await tasks.drain();
 
       expect(res.status).toBe(200);
+      expect(await prisma.customer.count()).toBe(0);
       expect(await prisma.message.count()).toBe(0);
       expect(send).not.toHaveBeenCalled();
     });

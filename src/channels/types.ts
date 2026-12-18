@@ -1,12 +1,15 @@
 import type { Request } from 'express';
 
-/** One incoming text message, in a shape that doesn't depend on the channel. */
+/** One incoming message, in a shape that doesn't depend on the channel. */
 export interface IncomingMessage {
   /** Stable id of this message on its channel: the same on every redelivery. */
   externalMessageId: string;
   /** Who sent it, as the channel addresses them (Telegram chat id, phone number). */
   from: string;
+  /** What was typed, or a placeholder such as "[voice]" when isText is false. */
   text: string;
+  /** False for a photo, voice note, sticker...: logged, but the bot can't read it. */
+  isText: boolean;
   name?: string;
 }
 
@@ -20,7 +23,7 @@ export interface ChannelAdapter {
   readonly channel: string;
   /** Is this request really from the channel? Each channel proves it differently. */
   verify(req: Request): boolean;
-  /** The text message in the request, or null if there is none to handle. */
+  /** The customer's message in the request, or null if there is none to handle. */
   parseIncoming(req: Request): IncomingMessage | null;
   send(to: string, text: string): Promise<void>;
 }

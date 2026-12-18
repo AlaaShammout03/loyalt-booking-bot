@@ -219,8 +219,9 @@ describe('adding a booking', () => {
     ['a time off the list', { time: '18:15' }, 'bad_time', /time from the list/],
     ['an unknown barber', { barberId: 999 }, 'unknown_barber', /Pick a barber/],
   ])('%s shows a friendly error and creates nothing', async (_label, overrides, code, message) => {
-    const form = addForm(overrides);
-    if (form.serviceId === 'beard') form.serviceId = f.haircutBeard.id;
+    // it.each runs before the fixtures exist, so 'beard' stands in for the id.
+    const { serviceId, ...rest } = overrides as { serviceId?: string };
+    const form = addForm({ ...rest, ...(serviceId === 'beard' && { serviceId: f.haircutBeard.id }) });
 
     const res = await post('/diary/bookings', form);
 

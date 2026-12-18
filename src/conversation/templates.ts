@@ -56,6 +56,9 @@ const templates = {
   /** The LLM is down or rate limited: rewording won't help, waiting will. */
   unavailable: () => `Sorry, I can't read messages right now. Please try again in a minute.`,
 
+  /** Sent for a photo, voice note, sticker... */
+  textOnly: () => `Sorry, I can only read text messages. Try: ${EXAMPLE}.`,
+
   error: () => `Sorry, something went wrong on our side. Please try again.`,
 
   askService: (services: Service[]) =>

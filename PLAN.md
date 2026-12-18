@@ -20,7 +20,7 @@ Turrino assessment. Due **Saturday 5:00 PM**. Chat bot that books a barbershop's
 
 | Part | Choice | Why |
 | --- | --- | --- |
-| Runtime | Node 20+, TypeScript | Their stack; types catch mistakes |
+| Runtime | Node 22.12+, TypeScript | Their stack; types catch mistakes |
 | Server | Express | Their stack |
 | Database | PostgreSQL 16 in Docker Compose | Their stack; exclusion constraints |
 | ORM | Prisma | Their stack |

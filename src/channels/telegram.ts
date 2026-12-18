@@ -7,18 +7,30 @@ export const TELEGRAM_SECRET_HEADER = 'x-telegram-bot-api-secret-token';
 const API_BASE = 'https://api.telegram.org';
 const SEND_TIMEOUT_MS = 10_000;
 
-/** The part of a Telegram Update we use. Other fields are ignored. */
+/**
+ * Message content the bot can't read, by the field Telegram puts it in. The
+ * first match names it: an animation also has "document", a venue "location".
+ */
+const NON_TEXT_KINDS = [
+  'photo', 'voice', 'sticker', 'video', 'video_note', 'audio', 'animation', 'document',
+  'venue', 'location', 'contact', 'poll', 'dice', 'story',
+] as const;
+
+/**
+ * The part of a Telegram Update we use. Other fields are only looked at by
+ * name. Private chats only: in a group, everyone would share one customer.
+ */
 const updateSchema = z.object({
-  message: z.object({
+  message: z.looseObject({
     message_id: z.number().int(),
-    chat: z.object({ id: z.number().int() }),
+    chat: z.object({ id: z.number().int(), type: z.literal('private') }),
     from: z
       .object({
         first_name: z.string().optional(),
         last_name: z.string().optional(),
       })
       .optional(),
-    text: z.string(),
+    text: z.string().optional(),
   }),
 });
 
@@ -46,8 +58,9 @@ export class TelegramAdapter implements ChannelAdapter {
   }
 
   /**
-   * A new text message, or null for anything else (stickers, photos, edited
-   * messages, button presses...).
+   * A new message in a private chat, or null for anything else (groups,
+   * edited messages, button presses, service messages such as "pinned").
+   * Photos, voice notes and so on come back as "[photo]", with isText false.
    *
    * message_id is unique only within one chat, so the id is "<chat>:<message>".
    */
@@ -56,12 +69,17 @@ export class TelegramAdapter implements ChannelAdapter {
     if (!parsed.success) return null;
 
     const { message } = parsed.data;
+    const kind = message.text === undefined ? NON_TEXT_KINDS.find((k) => message[k] !== undefined) : undefined;
+    const text = message.text ?? (kind && `[${kind}]`);
+    if (text === undefined) return null;
+
     const chatId = String(message.chat.id);
     const name = [message.from?.first_name, message.from?.last_name].filter(Boolean).join(' ');
     return {
       externalMessageId: `${chatId}:${message.message_id}`,
       from: chatId,
-      text: message.text,
+      text,
+      isText: message.text !== undefined,
       name: name || undefined,
     };
   }

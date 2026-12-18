@@ -7,8 +7,9 @@ services:
       POSTGRES_PASSWORD: booking
       POSTGRES_DB: booking
     ports:
-      # 5433 on the host so it can't clash with a local Postgres on 5432
-      - "5433:5432"
+      # 5433 on the host so it can't clash with a local Postgres on 5432.
+      # Bound to this machine only: the password is a well-known default.
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       # Runs only when the volume is first created: makes the booking_test database

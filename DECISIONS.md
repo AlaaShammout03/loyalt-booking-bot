@@ -70,10 +70,13 @@ Telegram resends an update when it doesn't get a 2xx quickly. So the webhook log
 | Situation | Status | Why |
 | --- | --- | --- |
 | Missing or wrong secret header | 401 | Not from Telegram |
-| Not a text message (sticker, edit...) | 200 | Nothing to do; a retry wouldn't change that |
+| Not a customer's message (group chat, edit, "pinned"...) | 200 | Nothing to do; a retry wouldn't change that |
+| A photo, voice note, sticker... | 200 | Logged as `[photo]`, `[voice]`..., answered with "I can only read text messages" |
 | Duplicate | 200 | Already handled |
 | Logged | 200 | Reply follows in the background |
 | Logging failed (e.g. DB down) | 500 | Nothing has happened yet, so Telegram's retry is safe and the message isn't lost |
+
+Only private chats count. In a group, everyone would share one customer and could cancel each other's bookings.
 
 If working out the reply fails (the database went away, for example), its transaction has rolled back, so nothing was booked or changed. The customer gets "Sorry, something went wrong on our side. Please try again."
 
