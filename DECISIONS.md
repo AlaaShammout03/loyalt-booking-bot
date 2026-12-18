@@ -199,3 +199,33 @@ It sends only if that update changed a row. If two runs overlap, the second UPDA
 **Only the adapter's channel.** A run reminds only customers on the channel of the adapter it is given. A WhatsApp adapter would get its own run, and customers with no chat (staff-entered, step 7) are left out.
 
 **Reschedules.** A reschedule creates a new booking with no `reminderSentAt`. So moving tomorrow's appointment to another time tomorrow sends a fresh reminder with the new time.
+
+# Staff diary
+
+The code is in `src/routes/diary.ts` and `src/diary/view.ts`; the tests are in `test/diary/`.
+
+## 18. Staff bookings go through createBooking, and walk-ins get their own customer row
+
+The add form calls `createBooking` with `source: STAFF`. Staff therefore get the same day lock, exclusion constraint, opening hours, grid and "not in the past" checks as chat (decisions 1–4). A staff booking blocks that slot for chat, and the other way round.
+
+Each walk-in is a new `Customer` with channel `staff` and a random `externalId`. Matching by name would merge two different people called Ahmed. The customer and the booking are created in one transaction, so a booking that fails ("that time is taken") leaves no customer behind. Staff customers have no chat, so the reminder job, which only reminds its adapter's channel, skips them (decision 17).
+
+## 19. A server-rendered page with no template engine
+
+The page is built from TypeScript template strings with a small `html` tag that escapes every value put into it. A customer's name from Telegram can't inject markup. There's no EJS dependency, no view files to copy into `dist/`, and the compiler checks the page like any other code. The two bits of browser script (the cancel confirm and the refresh) are static: they read what they need from `data-` attributes, so no data is ever written into a script.
+
+Each booking cell carries `data-barber-id` and `data-booking-id`, and each row carries `data-time`. That is how the tests check that a booking sits in the right column and spans the right rows.
+
+## 20. Forms: POST, redirect, then GET, with errors as codes in the URL
+
+Both forms POST and then redirect (303) back to the diary day, so a reload never resubmits. A failure redirects with a code (`error=slot_taken`) and the values that were sent, so the form comes back filled in. The page turns the code into fixed text. Unknown codes show nothing, so a crafted link can't put words on the page.
+
+The page reloads itself every 30 seconds, so a Telegram booking appears without anyone touching it. It skips a reload while the add form has focus or a name typed in, so a half-filled form isn't wiped. The reload goes to the plain day URL, which also clears an old message.
+
+## 21. Cancelling: tell the chat customer after the cancel commits; refuse other sites' forms
+
+Cancel is offered only on bookings that haven't started, the same rule as chat. Once `cancelBooking` has committed, a Telegram customer gets "Your booking for … was cancelled by the shop. Reply to book another time." through `sendAndLog`, so it's in the message log. If Telegram fails, the booking stays cancelled and the page says the customer couldn't be messaged, so staff can call them. This waits for the send rather than running it in the background, because the person at the counter needs to know whether the customer heard.
+
+**Sign-in and forged forms.** The page uses HTTP basic auth (`DIARY_USER`, `DIARY_PASSWORD`), checked in constant time. A browser re-sends basic-auth credentials with any request to the site, including a form another website submits. So POSTs are refused when the browser marks them cross-site (`Sec-Fetch-Site`) or their `Origin` is another host.
+
+**Trade-off:** basic auth has one shared password and no log-out. That suits a single shop's front desk; per-staff logins are listed under next steps.

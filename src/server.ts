@@ -18,7 +18,9 @@ const parser = new LlmParser({
   model: config.LLM_MODEL,
 });
 
-const server = createApp({ telegram, tasks, parser }).listen(config.PORT, () => {
+const diary = { user: config.DIARY_USER, password: config.DIARY_PASSWORD };
+
+const server = createApp({ telegram, tasks, parser, diary }).listen(config.PORT, () => {
   console.log(`Server listening on http://localhost:${config.PORT}`);
 });
 

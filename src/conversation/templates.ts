@@ -158,6 +158,10 @@ ${T.invalidChoice(bookings.length)}`,
 
   cannotChange: () => `That booking can no longer be changed.`,
 
+  /** Sent when staff cancel a chat customer's booking on the diary page. */
+  cancelledByShop: (b: BookingWithDetails) =>
+    `Your booking for ${bookingLine(b)} was cancelled by the shop. Reply to book another time.`,
+
   /** Sent the day before an appointment by the reminder job. */
   dayBeforeReminder: (b: BookingWithDetails) =>
     `Reminder: you're booked for ${bookingLine(b)}, tomorrow. Reply "change" or "cancel" if your plans have changed.`,

@@ -10,6 +10,7 @@ const app = createApp({
   telegram: new TelegramAdapter({ botToken: 'test-token', webhookSecret: 'test-secret' }),
   tasks: new BackgroundTasks(),
   parser: new FakeParser(),
+  diary: { user: 'staff', password: 'test-password' },
 });
 
 describe('GET /health', () => {

@@ -28,7 +28,7 @@ Turrino assessment. Due **Saturday 5:00 PM**. Chat bot that books a barbershop's
 | Message reading | LLM with JSON output, validated with Zod | Handles "tomorrow at 6", "Saturday evening" |
 | Time zones | Luxon | Clean Asia/Dubai handling |
 | Reminders | node-cron job | Simple, runs in the same process |
-| Diary page | Server-rendered HTML (EJS) + small forms | No frontend build needed |
+| Diary page | Server-rendered HTML (escaping template strings) + small forms | No frontend build or template engine needed |
 | Tests | Vitest + Supertest, against a real test database | Race tests need real Postgres |
 
 ## Data model (Prisma)

@@ -22,7 +22,12 @@ beforeEach(async () => {
   send = vi.spyOn(adapter, 'send').mockResolvedValue();
   tasks = new BackgroundTasks();
   // These tests are about the webhook, not the conversation: every message reads as "other".
-  app = createApp({ telegram: adapter, tasks, parser: new FakeParser({ intent: 'other' }) });
+  app = createApp({
+    telegram: adapter,
+    tasks,
+    parser: new FakeParser({ intent: 'other' }),
+    diary: { user: 'staff', password: 'test-password' },
+  });
 });
 afterEach(() => {
   vi.restoreAllMocks();

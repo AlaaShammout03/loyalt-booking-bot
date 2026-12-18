@@ -13,6 +13,9 @@ const envSchema = z.object({
   LLM_API_KEY: z.string().min(1),
   LLM_BASE_URL: z.string().url(),
   LLM_MODEL: z.string().min(1),
+  // Basic-auth sign-in for the staff diary page (/diary).
+  DIARY_USER: z.string().min(1),
+  DIARY_PASSWORD: z.string().min(8, 'use at least 8 characters'),
 });
 
 const parsed = envSchema.safeParse(process.env);
