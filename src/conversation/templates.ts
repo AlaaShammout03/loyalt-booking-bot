@@ -1,6 +1,6 @@
 import type { Service } from '@prisma/client';
 import type { BookingWithDetails } from '../booking/results';
-import { CLOSE_HOUR, OPEN_HOUR, parseShopDate, toShopTime, type TimeWindow } from '../booking/time';
+import { CLOSE_HOUR, OPEN_HOUR, isWithinHours, parseShopDate, toShopTime, type TimeWindow } from '../booking/time';
 
 /**
  * Every reply the bot sends. Each is filled from database data; the LLM
@@ -22,6 +22,12 @@ export function day(instant: Date): string {
 /** 'Wed 10 Mar' from a shop-local 'YYYY-MM-DD'. */
 export function dayOf(date: string): string {
   return parseShopDate(date)!.toFormat('ccc d LLL');
+}
+
+/** Where a booking should move to: 'Sat 19 Dec, 17:00', 'Sat 19 Dec, evening', '17:00', 'the evening'. */
+function moveTarget(to: { date?: string; time?: string; window?: TimeWindow }): string {
+  if (!to.date) return to.time ?? `the ${to.window}`;
+  return [dayOf(to.date), to.time ?? to.window].filter(Boolean).join(', ');
 }
 
 /** '18:00' */
@@ -88,7 +94,9 @@ const templates = {
     if (args.moving) lines.push(`Moving your ${args.moving.service.name} on ${day(args.moving.startsAt)}, ${clock(args.moving.startsAt)}.`);
     // An intro ("was just taken", "expired") already says why the list changed.
     if (args.requested && !args.requested.free && !args.intro) {
-      lines.push(`${args.requested.time} isn't available.`);
+      lines.push(
+        isWithinHours(args.requested.time) ? `${args.requested.time} isn't available.` : `We're open ${HOURS}.`,
+      );
     }
     if (args.fullWindow) lines.push(`Nothing is free in the ${args.fullWindow}.`);
     lines.push(`Free times for ${args.service.name} on ${dayOf(args.date)}:`);
@@ -149,6 +157,10 @@ ${T.invalidChoice(bookings.length)}`,
 
   chooseBooking: (purpose: 'cancel' | 'reschedule', bookings: BookingWithDetails[]) =>
     `Which booking would you like to ${purpose === 'cancel' ? 'cancel' : 'change'}?\n${numbered(bookings.map(bookingLine))}\nReply with a number.`,
+
+  /** The list was shown just before; now the day or time to move to is known too. */
+  chooseBookingToMove: (to: { date?: string; time?: string; window?: TimeWindow }) =>
+    `Which booking would you like to move to ${moveTarget(to)}? Reply with a number.`,
 
   confirmCancel: (b: BookingWithDetails) => `Cancel ${bookingLine(b)}? Reply yes or no.`,
 

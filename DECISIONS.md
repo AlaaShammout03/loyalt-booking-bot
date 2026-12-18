@@ -108,7 +108,7 @@ Every reply is a template in `src/conversation/templates.ts`, filled from databa
 
 The provider is set by `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`. Any OpenAI-compatible API with JSON mode works. The default is Groq with `openai/gpt-oss-120b`. The prompt lists the next 14 days with their weekdays, because models are unreliable at working out what date "Saturday" is.
 
-"6" with no am/pm means 18:00. Our code does this conversion, not the LLM: the shop opens at 10:00, so an hour from 1 to 9 can only mean the evening. The exception is when the customer says "am", which the LLM reports separately. "9am" stays 09:00, and the customer is told it isn't available rather than offered 21:00.
+"6" with no am/pm means 18:00. Our code does this conversion, not the LLM: the shop opens at 10:00, so an hour from 1 to 9 can only mean the evening. The exception is when the customer says "am", which the LLM reports separately. "9am" stays 09:00, and the customer is told "We're open 10:00–22:00" rather than offered 21:00.
 
 ## 11. Simple commands skip the LLM
 
@@ -178,6 +178,7 @@ When moving a booking, its own slot doesn't count as busy (`getFreeSlots`' `igno
 A "choice" here is a numbered list: offered times, the service question, or a list of bookings to cancel or change.
 
 - **A message that isn't a valid choice** gets "Please reply with a number from 1 to N, or say 'cancel' to start over." The choice stays. This covers an out-of-range number, something like "thanks", and a message the LLM couldn't read. A clear new request, such as "haircut on Saturday at 5", "my bookings", "change" or "help", is still handled as usual, and a new request replaces the waiting choice.
+- **A day or time while choosing a booking to change** ("Saturday at 5pm") is where to move it. The bot keeps it, asks "Which booking would you like to move to Sat 19 Dec, 17:00? Reply with a number.", and goes straight to the offers once the customer picks. While choosing one to cancel, a day or time means nothing, so the bot asks for a number again. Neither starts a new booking.
 - **"my bookings"** shows its list with dashes, not numbers. The waiting choice stays, so a number can only answer that.
 - **"cancel" on its own** (also `/cancel`) clears the waiting choice and cancels no booking. In that moment, "cancel" means "never mind". Anywhere else it means cancel a booking, with the yes/no check from decision 14. Longer forms such as "cancel my booking" always mean the booking.
 - **A greeting** works like `/start` (the welcome message), with one difference. If a choice or a cancel confirmation is waiting, the bot keeps it and shows it again under the welcome, so a customer who says "hi" in the middle of booking doesn't lose their offers. An open question such as "Which day would you like?" isn't a choice, so a greeting starts over, the same as `/start`. `/start` itself always starts over.

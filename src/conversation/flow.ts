@@ -85,8 +85,9 @@ export async function respond(ctx: Ctx, input: Shortcut, loaded: LoadedState | n
     const outcome = await answerSlotChoice(ctx, loaded.state, loaded.expired, intent);
     if (outcome) return outcome;
   }
-  if (live?.step === 'AWAITING_BOOKING_CHOICE' && intent.intent === 'choose_option' && !hasRequest(intent)) {
-    return answerBookingChoice(ctx, live, intent.optionNumber);
+  if (live?.step === 'AWAITING_BOOKING_CHOICE') {
+    const outcome = await answerBookingList(ctx, live, intent);
+    if (outcome) return outcome;
   }
   if (live?.step === 'AWAITING_SERVICE' && intent.intent === 'choose_option' && !hasRequest(intent)) {
     return answerServiceNumber(ctx, live, intent.optionNumber);
@@ -248,11 +249,11 @@ async function answerSlotChoice(
 }
 
 /**
- * Is this message about the booking or move being arranged, rather than a
+ * Is this message about the booking, move or cancel being arranged, rather than a
  * separate request? A bare day or time always is, whatever the LLM took it
  * for. A separate one names a service, or says it is about a booking.
  */
-function isAboutPending(ctx: Ctx, purpose: 'book' | 'reschedule', intent: Intent): boolean {
+function isAboutPending(ctx: Ctx, purpose: 'book' | 'reschedule' | 'cancel', intent: Intent): boolean {
   switch (intent.intent) {
     case 'other':
     case 'choose_option':
@@ -260,7 +261,8 @@ function isAboutPending(ctx: Ctx, purpose: 'book' | 'reschedule', intent: Intent
     case 'book':
       return !intent.service && (purpose === 'book' || !mentionsBooking(ctx.text));
     case 'reschedule':
-      return purpose === 'reschedule' || !mentionsBooking(ctx.text);
+      // "change to Saturday" while choosing what to cancel: they want a change instead.
+      return purpose === 'reschedule' || (purpose === 'book' && !mentionsBooking(ctx.text));
     default:
       return false;
   }
@@ -377,11 +379,31 @@ async function startChange(ctx: Ctx, req: Request): Promise<Outcome> {
   });
 }
 
-async function answerBookingChoice(
-  ctx: Ctx,
-  state: Extract<State, { step: 'AWAITING_BOOKING_CHOICE' }>,
-  n: number | undefined,
-): Promise<Outcome> {
+type BookingChoiceState = Extract<State, { step: 'AWAITING_BOOKING_CHOICE' }>;
+
+/**
+ * A reply to "which booking?": a number, or a day or time. When moving a
+ * booking, the day or time is where to move it, kept until they pick one.
+ * When cancelling it means nothing, so the question is asked again. Returns
+ * null if the message is a separate request.
+ */
+async function answerBookingList(ctx: Ctx, state: BookingChoiceState, intent: Intent): Promise<Outcome | null> {
+  if (intent.intent === 'choose_option' && !hasRequest(intent)) {
+    return answerBookingChoice(ctx, state, intent.optionNumber);
+  }
+  if (!hasRequest(intent) || !isAboutPending(ctx, state.purpose, intent)) return null;
+  if (state.purpose === 'cancel') return reAsk(ctx, state);
+
+  const target = { date: intent.date ?? state.date, ...mergeTime(state, intent) };
+  if (target.date && target.date < todayInShop(ctx.now)) return keep(T.datePassed());
+
+  const next = { ...state, ...target };
+  // "the second one to Saturday" says which booking and when.
+  if (intent.optionNumber !== undefined) return answerBookingChoice(ctx, next, intent.optionNumber);
+  return save(T.chooseBookingToMove(target), next);
+}
+
+async function answerBookingChoice(ctx: Ctx, state: BookingChoiceState, n: number | undefined): Promise<Outcome> {
   if (n === undefined || n < 1 || n > state.bookingIds.length) {
     return keep(T.invalidChoice(state.bookingIds.length));
   }

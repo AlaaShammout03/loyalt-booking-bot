@@ -29,6 +29,12 @@ export function addMinutes(instant: Date, minutes: number): Date {
   return new Date(instant.getTime() + minutes * 60_000);
 }
 
+/** Is the shop open at this shop-local 'HH:mm'? Closing time itself is not open. */
+export function isWithinHours(time: string): boolean {
+  const hour = Number(time.slice(0, 2));
+  return hour >= OPEN_HOUR && hour < CLOSE_HOUR;
+}
+
 export type StartProblem = 'in_past' | 'outside_hours' | 'off_grid';
 
 /**

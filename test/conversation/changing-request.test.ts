@@ -155,6 +155,104 @@ describe('a move that is waiting does not capture a new booking', () => {
   });
 });
 
+describe('a day or time while a list of bookings is waiting', () => {
+  const LIST =
+    '1. Haircut with Ali, Wed 10 Mar, 18:00–18:30\n2. Haircut with Ali, Thu 11 Mar, 11:00–11:30\nReply with a number.';
+  let wed: Awaited<ReturnType<typeof book>>;
+  let thu: Awaited<ReturnType<typeof book>>;
+
+  beforeEach(async () => {
+    wed = await book(at('18:00'));
+    thu = await book(dubai('2027-03-11T11:00'));
+  });
+
+  describe('to change', () => {
+    beforeEach(async () => {
+      expect(await say('change')).toBe(`Which booking would you like to change?\n${LIST}`);
+    });
+
+    it.each(['book', 'other', 'choose_option', 'reschedule'] as const)(
+      '"saturday at 5pm" (read as %s) is remembered, and the pick goes straight to offers',
+      async (intent) => {
+        parser.on('saturday at 5pm', { intent, date: SATURDAY, time: '17:00', ampm: 'pm' });
+
+        expect(await say('saturday at 5pm')).toBe(
+          'Which booking would you like to move to Sat 13 Mar, 17:00? Reply with a number.',
+        );
+        expect(await say('2')).toBe(
+          'Moving your Haircut on Thu 11 Mar, 11:00.\n' +
+            'Free times for Haircut on Sat 13 Mar:\n1. 17:00\n2. 16:30\n3. 17:30\nReply with a number.',
+        );
+        expect(await say('1')).toMatch(/^Changed: Haircut with Ali, Sat 13 Mar, 17:00/);
+        expect(await confirmed()).toMatchObject([{ id: wed.id }, { startsAt: dubai(`${SATURDAY}T17:00`) }]);
+      },
+    );
+
+    it('a day and then a time add up', async () => {
+      parser
+        .on('saturday', { intent: 'book', date: SATURDAY })
+        .on('in the evening', { intent: 'other', window: 'evening' })
+        .on('5pm', { intent: 'other', time: '17:00', ampm: 'pm' });
+
+      expect(await say('saturday')).toBe('Which booking would you like to move to Sat 13 Mar? Reply with a number.');
+      expect(await say('in the evening')).toBe(
+        'Which booking would you like to move to Sat 13 Mar, evening? Reply with a number.',
+      );
+      expect(await say('5pm')).toBe('Which booking would you like to move to Sat 13 Mar, 17:00? Reply with a number.');
+      expect(await say('1')).toMatch(/^Moving your Haircut on Wed 10 Mar, 18:00\.\nFree times for Haircut on Sat 13 Mar:\n1\. 17:00/);
+    });
+
+    it('a time or part of day with no day', async () => {
+      parser.on('5pm', { intent: 'book', time: '17:00' }).on('the evening', { intent: 'other', window: 'evening' });
+
+      expect(await say('5pm')).toBe('Which booking would you like to move to 17:00? Reply with a number.');
+      expect(await say('the evening')).toBe('Which booking would you like to move to the evening? Reply with a number.');
+    });
+
+    it('"the second one to saturday at 5pm" needs no further question', async () => {
+      parser.on('the second one to saturday at 5pm', {
+        intent: 'choose_option', optionNumber: 2, date: SATURDAY, time: '17:00',
+      });
+
+      expect(await say('the second one to saturday at 5pm')).toMatch(
+        /^Moving your Haircut on Thu 11 Mar, 11:00\.\nFree times for Haircut on Sat 13 Mar:\n1\. 17:00/,
+      );
+    });
+
+    it('a day that has passed is refused, and the list is still waiting', async () => {
+      parser.on('monday', { intent: 'other', date: '2027-03-08' });
+
+      expect(await say('monday')).toBe(T.datePassed());
+      expect(await say('1')).toBe(T.askNewTime(wed));
+    });
+
+    it('"book saturday at 5pm" is still a new booking', async () => {
+      parser.on('book saturday at 5pm', { intent: 'book', date: SATURDAY, time: '17:00' });
+
+      expect(await say('book saturday at 5pm')).toMatch(/^Which service would you like\?/);
+    });
+  });
+
+  describe('to cancel', () => {
+    beforeEach(async () => {
+      expect(await say('cancel')).toBe(`Which booking would you like to cancel?\n${LIST}`);
+    });
+
+    it.each(['book', 'other', 'choose_option'] as const)(
+      '"saturday at 5pm" (read as %s) asks for a number again: nothing is booked or cancelled',
+      async (intent) => {
+        parser.on('saturday at 5pm', { intent, date: SATURDAY, time: '17:00' });
+
+        expect(await say('saturday at 5pm')).toBe(T.invalidChoice(2));
+        expect(await confirmed()).toMatchObject([{ id: wed.id }, { id: thu.id }]);
+
+        expect(await say('2')).toMatch(/^Cancelled: Haircut with Ali, Thu 11 Mar/);
+        expect(await confirmed()).toMatchObject([{ id: wed.id }]);
+      },
+    );
+  });
+});
+
 describe('a part of day that is full', () => {
   beforeEach(() => {
     parser.on('haircut tomorrow evening', { intent: 'book', service: 'haircut', date: DAY, window: 'evening' });
@@ -190,11 +288,30 @@ describe('a part of day that is full', () => {
 });
 
 describe('reading times', () => {
+  it.each([
+    ['06:00', '1. 10:00\n2. 10:30\n3. 11:00'],
+    ['22:00', '1. 21:30\n2. 21:00\n3. 20:30'],
+    ['23:00', '1. 21:30\n2. 21:00\n3. 20:30'],
+  ])('%s is outside opening hours: says when the shop is open', async (time, offers) => {
+    const ampm = time === '06:00' ? 'am' : 'pm';
+    parser.on('haircut tomorrow', { intent: 'book', service: 'haircut', date: DAY, time, ampm });
+
+    expect(await say('haircut tomorrow')).toBe(
+      `We're open 10:00–22:00.\nFree times for Haircut on Wed 10 Mar:\n${offers}\nReply with a number.`,
+    );
+  });
+
+  it('an open hour too late for the service just "isn\'t available"', async () => {
+    parser.on('both at 21:30', { intent: 'book', service: 'haircut_beard', date: DAY, time: '21:30' });
+
+    expect(await say('both at 21:30')).toMatch(/^21:30 isn't available\./);
+  });
+
   it('"9am" is not turned into 21:00', async () => {
     parser.on('haircut tomorrow 9am', { intent: 'book', service: 'haircut', date: DAY, time: '09:00', ampm: 'am' });
 
     expect(await say('haircut tomorrow 9am')).toBe(
-      "09:00 isn't available.\nFree times for Haircut on Wed 10 Mar:\n1. 10:00\n2. 10:30\n3. 11:00\nReply with a number.",
+      "We're open 10:00–22:00.\nFree times for Haircut on Wed 10 Mar:\n1. 10:00\n2. 10:30\n3. 11:00\nReply with a number.",
     );
   });
 
