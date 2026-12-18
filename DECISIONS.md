@@ -154,6 +154,8 @@ The expiry time is stored in the state itself, from the injected clock, so tests
 
 With one upcoming booking, "cancel" asks "Cancel Haircut with Ali, Wed 10 Mar, 18:00–18:30? Reply yes or no." It cancels only on "yes". If the LLM ever misread a message as a cancel, acting at once would lose a booking, and this costs one extra reply.
 
+A day, a time or a service is no answer to that question, so the bot asks it again: "Please reply yes to cancel …, or no to keep it." A new booking starts only if the customer says so ("book Saturday at 5pm").
+
 With several bookings, the customer picks one by number, and that choice is the confirmation.
 
 ## 15. Offers: the requested time plus the nearest ones; a choice takes any free barber

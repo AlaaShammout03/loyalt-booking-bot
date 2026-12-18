@@ -66,6 +66,34 @@ describe('cancel, one upcoming booking', () => {
     expect(await say('hmm')).toBe(`Please reply yes to cancel ${WED_6PM}, or no to keep it.`);
     expect(await statusOf(booking.id)).toBe('CONFIRMED');
   });
+
+  it.each([
+    ['saturday at 5pm', { intent: 'book', date: '2027-03-13', time: '17:00' }],
+    ['saturday at 5pm', { intent: 'other', date: '2027-03-13', time: '17:00' }],
+    ['saturday', { intent: 'book', date: '2027-03-13' }],
+    ['5pm', { intent: 'book', time: '17:00' }],
+    ['in the evening', { intent: 'book', window: 'evening' }],
+    ['haircut saturday at 5pm', { intent: 'book', service: 'haircut', date: '2027-03-13', time: '17:00' }],
+  ] as const)('"%s" (read as %o) repeats the question, and "yes" still cancels', async (text, intent) => {
+    parser.on(text, intent);
+    await say('cancel');
+
+    expect(await say(text)).toBe(`Please reply yes to cancel ${WED_6PM}, or no to keep it.`);
+    expect(await statusOf(booking.id)).toBe('CONFIRMED');
+    expect(await stateOf(f.customer.id)).toMatchObject({ step: 'AWAITING_CANCEL_CONFIRM' });
+
+    expect(await say('yes')).toBe(`Cancelled: ${WED_6PM}.`);
+    expect(await prisma.booking.count()).toBe(1);
+  });
+
+  it('"book saturday at 5pm" starts a new booking and cancels nothing', async () => {
+    parser.on('book saturday at 5pm', { intent: 'book', date: '2027-03-13', time: '17:00' });
+    await say('cancel');
+
+    expect(await say('book saturday at 5pm')).toMatch(/^Which service would you like\?/);
+    expect(await statusOf(booking.id)).toBe('CONFIRMED');
+    expect(await say('1')).toMatch(/^Free times for Haircut on Sat 13 Mar:\n1\. 17:00\n/);
+  });
 });
 
 describe('cancel, two upcoming bookings', () => {

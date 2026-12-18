@@ -89,6 +89,11 @@ export async function respond(ctx: Ctx, input: Shortcut, loaded: LoadedState | n
     const outcome = await answerBookingList(ctx, live, intent);
     if (outcome) return outcome;
   }
+  // "Cancel ...? Reply yes or no": a day, time or service is no answer, so ask
+  // again. Only a customer who says "book" gets a new booking here.
+  if (live?.step === 'AWAITING_CANCEL_CONFIRM' && intent.intent === 'book' && !mentionsBooking(ctx.text)) {
+    return reAsk(ctx, live);
+  }
   if (live?.step === 'AWAITING_SERVICE' && intent.intent === 'choose_option' && !hasRequest(intent)) {
     return answerServiceNumber(ctx, live, intent.optionNumber);
   }
