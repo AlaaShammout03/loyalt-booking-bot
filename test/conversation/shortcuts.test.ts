@@ -9,12 +9,13 @@ import { FakeParser, chat, stateOf } from '../helpers/fake-parser';
 const WED_6PM = 'Haircut with Ali, Wed 10 Mar, 18:00–18:30';
 
 describe('matchShortcut', () => {
+  it.each(['cancel', 'Cancel!', '/cancel', '/cancel@LoyaltBot'])('"%s" on its own is a plain cancel', (text) => {
+    expect(matchShortcut(text, false)).toEqual({ kind: 'plain_cancel' });
+  });
+
   it.each([
-    ['cancel', 'cancel'],
-    ['Cancel!', 'cancel'],
     ['  CANCEL   my   booking. ', 'cancel'],
-    ['/cancel', 'cancel'],
-    ['/cancel@LoyaltBot', 'cancel'],
+    ['cancel it', 'cancel'],
     ['change', 'reschedule'],
     ['Reschedule', 'reschedule'],
     ['move my booking', 'reschedule'],

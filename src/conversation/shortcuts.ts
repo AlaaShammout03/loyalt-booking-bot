@@ -3,14 +3,16 @@ import type { Intent } from '../understanding/intent';
 /** A message handled by our own code, without calling the LLM. */
 export type Shortcut =
   | { kind: 'start' }
+  | { kind: 'greeting' }
+  /** "cancel" on its own: starts over if a choice is pending, else cancels a booking. */
+  | { kind: 'plain_cancel' }
   | { kind: 'help' }
   | { kind: 'yes' }
   | { kind: 'no' }
   | { kind: 'intent'; intent: Intent };
 
+const PLAIN_CANCEL = new Set(['cancel', '/cancel']);
 const CANCEL = new Set([
-  'cancel',
-  '/cancel',
   'cancel it',
   'cancel booking',
   'cancel my booking',
@@ -39,14 +41,27 @@ const HELP = new Set(['help', '/help', '?']);
 const YES = new Set(['yes', 'y', 'yeah', 'yep', 'ok', 'okay', 'sure', 'confirm']);
 const NO = new Set(['no', 'n', 'nope', 'keep', 'keep it']);
 
+/** Greetings only: nothing here may also be an answer to a question (so no "good evening"). */
+const GREETINGS = [
+  /^(hi+|hey+|hel+o+|hiya)( there)?$/,
+  /^(as+[- ]?)?sala+m+u?( ?(alaikum|alaykum|aleikum))?$/, // salam, salaam, assalamu alaikum
+  /^marhaba+$/,
+  /^(مرحبا+|اهلا|أهلا|هلا|سلام|السلام عليكم|سلام عليكم)$/,
+];
+
 /**
- * Lowercase, trim, single spaces, no trailing . ! ? (but a lone "?" stays),
- * and no "@botname" after a Telegram command ("/cancel@MyBot").
+ * Lowercase, trim, single spaces, no Arabic short vowels, no trailing
+ * punctuation (but a lone "?" stays), and no "@botname" after a Telegram
+ * command ("/cancel@MyBot").
  */
 export function normalize(text: string): string {
-  let t = text.trim().toLowerCase().replace(/\s+/g, ' ');
+  let t = text
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u0652\u0640]/g, '') // Arabic short vowels and tatweel: مرحباً -> مرحبا
+    .replace(/\s+/g, ' ');
   t = t.replace(/^(\/[a-z_]+)@\w+/, '$1');
-  if (t !== '?') t = t.replace(/[.!?]+$/, '').trim();
+  if (t !== '?') t = t.replace(/[.!?؟,،]+$/, '').trim();
   return t;
 }
 
@@ -62,7 +77,9 @@ export function matchShortcut(text: string, awaitingConfirm: boolean): Shortcut 
   const t = normalize(text);
 
   if (t === '/start' || t.startsWith('/start ')) return { kind: 'start' };
+  if (GREETINGS.some((re) => re.test(t))) return { kind: 'greeting' };
   if (/^\d{1,3}$/.test(t)) return { kind: 'intent', intent: { intent: 'choose_option', optionNumber: Number(t) } };
+  if (PLAIN_CANCEL.has(t)) return { kind: 'plain_cancel' };
   if (CANCEL.has(t)) return { kind: 'intent', intent: { intent: 'cancel' } };
   if (CHANGE.has(t)) return { kind: 'intent', intent: { intent: 'reschedule' } };
   if (MY_BOOKINGS.has(t)) return { kind: 'intent', intent: { intent: 'my_bookings' } };

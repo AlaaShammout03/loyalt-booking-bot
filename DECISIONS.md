@@ -108,6 +108,7 @@ Some messages are handled without the LLM. Before matching, the text is lowercas
 - `cancel`, `change`, `reschedule`, `my bookings` and a few variants
 - `help`
 - `/start`
+- greetings: `hi`, `hello`, `hey`, `salam`, `marhaba`, `مرحبا`, `السلام عليكم` and simple variants (`hii`, `Hello!`, `مرحباً`)
 - `yes` and `no`, but only while a cancel confirmation is pending
 
 These are the commonest messages, and they can't be misread. They're also instant, and they save LLM quota (Groq's free tier allows 100 requests a day for this model). Anything longer, such as "change to Saturday 7pm", still goes to the LLM.
@@ -158,4 +159,14 @@ A reply that names a time ("6pm") picks that offer if it's on the list. If it is
 Offers show times only, not barbers. A choice books any barber free at that time, so if Ali was taken after the offer but Omar is free, the customer still gets the time they picked. If no barber is free any more, the bot says so and offers fresh times.
 
 When moving a booking, its own slot doesn't count as busy (`getFreeSlots`' `ignoreBookingId`), and its current time isn't offered.
+
+## 16. While a choice is waiting
+
+A "choice" here is a numbered list: offered times, the service question, or a list of bookings to cancel or change.
+
+- **A message that isn't a valid choice** gets "Please reply with a number from 1 to N, or say 'cancel' to start over." The choice stays. This covers an out-of-range number, something like "thanks", and a message the LLM couldn't read. A clear new request, such as "haircut on Saturday at 5", "my bookings", "change" or "help", is still handled as usual, and a new request replaces the waiting choice.
+- **"cancel" on its own** (also `/cancel`) clears the waiting choice and cancels no booking. In that moment, "cancel" means "never mind". Anywhere else it means cancel a booking, with the yes/no check from decision 14. Longer forms such as "cancel my booking" always mean the booking.
+- **A greeting** works like `/start` (the welcome message), with one difference. If a choice or a cancel confirmation is waiting, the bot keeps it and shows it again under the welcome, so a customer who says "hi" in the middle of booking doesn't lose their offers. An open question such as "Which day would you like?" isn't a choice, so a greeting starts over, the same as `/start`. `/start` itself always starts over.
+
+Expired state (decision 13) counts as nothing waiting.
 

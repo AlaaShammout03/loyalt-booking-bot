@@ -184,7 +184,7 @@ describe('an invalid choice number', () => {
     await say(BOOK_6PM);
     const before = await stateOf(f.customer.id);
 
-    expect(await say(choice)).toBe('Please reply with a number from 1 to 3.');
+    expect(await say(choice)).toBe("Please reply with a number from 1 to 3, or say 'cancel' to start over.");
     expect(await customerBookings()).toHaveLength(0);
     expect((await stateOf(f.customer.id))?.data).toEqual(before?.data);
 

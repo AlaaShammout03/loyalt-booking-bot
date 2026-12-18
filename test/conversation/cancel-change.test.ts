@@ -87,7 +87,7 @@ describe('cancel, two upcoming bookings', () => {
     const thu = await book(dubai('2027-03-11T11:00'));
     await say('cancel');
 
-    expect(await say('3')).toBe('Please reply with a number from 1 to 2.');
+    expect(await say('3')).toBe("Please reply with a number from 1 to 2, or say 'cancel' to start over.");
     expect(await statusOf(wed.id)).toBe('CONFIRMED');
     expect(await statusOf(thu.id)).toBe('CONFIRMED');
   });

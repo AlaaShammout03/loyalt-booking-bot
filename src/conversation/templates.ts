@@ -34,11 +34,14 @@ export function bookingLine(b: BookingWithDetails): string {
   return `${b.service.name} with ${b.barber.name}, ${day(b.startsAt)}, ${clock(b.startsAt)}–${clock(b.endsAt)}`;
 }
 
+// Declared up front because the reminder templates reuse T.invalidChoice.
+type Templates = typeof templates;
+
 function numbered(lines: string[]): string {
   return lines.map((line, i) => `${i + 1}. ${line}`).join('\n');
 }
 
-export const T = {
+const templates = {
   welcome: (name?: string | null) =>
     `Hi${name ? ` ${name.split(' ')[0]}` : ''}! I can book you in at the barbershop (open daily ${HOURS}).\n\n` +
     `Tell me what you'd like, for example: ${EXAMPLE}.\n` +
@@ -95,7 +98,32 @@ export const T = {
   offersExpired: () => `Those times were offered over 30 minutes ago, so here are up-to-date ones.`,
 
   invalidChoice: (count: number) =>
-    count === 1 ? `Please reply with 1.` : `Please reply with a number from 1 to ${count}.`,
+    count === 1
+      ? `Please reply with 1, or say 'cancel' to start over.`
+      : `Please reply with a number from 1 to ${count}, or say 'cancel' to start over.`,
+
+  startedOver: () => `OK, I've cleared that. Tell me what you'd like, for example: ${EXAMPLE}.`,
+
+  /** After the welcome, when a greeting arrives while a choice is waiting. */
+  reminder: {
+    slots: (service: Service, date: string, times: Date[]) =>
+      `You still have a choice waiting. Free times for ${service.name} on ${dayOf(date)}:
+` +
+      `${numbered(times.map(clock))}
+${T.invalidChoice(times.length)}`,
+    services: (services: Service[]) =>
+      `You still have a choice waiting. Which service would you like?
+` +
+      `${numbered(services.map((s) => `${s.name} (${s.durationMin} min)`))}
+${T.invalidChoice(services.length)}`,
+    bookings: (purpose: 'cancel' | 'reschedule', bookings: BookingWithDetails[]) =>
+      `You still have a choice waiting. Which booking would you like to ${purpose === 'cancel' ? 'cancel' : 'change'}?
+` +
+      `${numbered(bookings.map(bookingLine))}
+${T.invalidChoice(bookings.length)}`,
+    confirmCancel: (b: BookingWithDetails) =>
+      `You still have a question waiting: cancel ${bookingLine(b)}? Reply yes or no.`,
+  },
 
   nothingToChoose: () => `There's nothing to choose right now. Tell me what you'd like, for example: ${EXAMPLE}.`,
 
@@ -130,3 +158,5 @@ export const T = {
 
   cannotChange: () => `That booking can no longer be changed.`,
 };
+
+export const T: Templates = templates;

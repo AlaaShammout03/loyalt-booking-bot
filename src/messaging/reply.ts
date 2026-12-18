@@ -1,8 +1,7 @@
 import type { Customer } from '@prisma/client';
-import { respond, type Ctx } from '../conversation/flow';
+import { respond, respondToUnreadable, type Ctx } from '../conversation/flow';
 import { matchShortcut, type Shortcut } from '../conversation/shortcuts';
 import { clearState, loadState, saveState } from '../conversation/state';
-import { T } from '../conversation/templates';
 import { prisma } from '../db';
 import type { MessageParser } from '../understanding/parser';
 
@@ -39,6 +38,7 @@ export async function replyTo(customer: Customer, text: string, deps: ReplyDeps)
     // Read the clock after the lock: a message that waited gets the real time.
     const now = deps.now?.() ?? new Date();
     const loaded = await loadState(tx, customer.id, now);
+    const ctx: Ctx = { tx, customer, now };
 
     let input: Shortcut | null = matchShortcut(text, loaded?.state.step === 'AWAITING_CANCEL_CONFIRM');
     if (!input) {
@@ -47,11 +47,10 @@ export async function replyTo(customer: Customer, text: string, deps: ReplyDeps)
       } catch (err) {
         // The saved state is left alone, so pending offers survive.
         console.error(`[conversation] could not read message from customer ${customer.id}:`, err);
-        return T.fallback();
+        return (await respondToUnreadable(ctx, loaded)).reply;
       }
     }
 
-    const ctx: Ctx = { tx, customer, now };
     const outcome = await respond(ctx, input, loaded);
 
     if (outcome.next === null) await clearState(tx, customer.id);

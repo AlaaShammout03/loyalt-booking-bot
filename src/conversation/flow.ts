@@ -61,6 +61,13 @@ export async function respond(ctx: Ctx, input: Shortcut, loaded: LoadedState | n
   switch (input.kind) {
     case 'start':
       return clear(T.welcome(ctx.customer.name));
+    case 'greeting':
+      return greet(ctx, live);
+    case 'plain_cancel':
+      // While a numbered choice is waiting, "cancel" means "start over",
+      // never "cancel a booking".
+      if (live && isNumberedChoice(live)) return clear(T.startedOver());
+      return startCancel(ctx);
     case 'help':
       return keep(T.help());
     case 'yes':
@@ -366,11 +373,73 @@ async function changeBooking(ctx: Ctx, booking: BookingWithDetails | null, req: 
 
 // ------------------------------------------------------------- re-asking
 
+type NumberedChoice = Extract<State, { step: 'AWAITING_SERVICE' | 'AWAITING_SLOT_CHOICE' | 'AWAITING_BOOKING_CHOICE' }>;
+
+/** States where the customer is asked to pick one of a numbered list. */
+function isNumberedChoice(state: State): state is NumberedChoice {
+  return (
+    state.step === 'AWAITING_SERVICE' ||
+    state.step === 'AWAITING_SLOT_CHOICE' ||
+    state.step === 'AWAITING_BOOKING_CHOICE'
+  );
+}
+
+/**
+ * A greeting is like /start, except that a waiting choice is kept: the
+ * welcome is followed by a reminder of it.
+ */
+async function greet(ctx: Ctx, live: State | null): Promise<Outcome> {
+  const welcome = T.welcome(ctx.customer.name);
+  const reminder = live ? await reminderFor(ctx, live) : null;
+  return reminder ? keep(`${welcome}
+
+${reminder}`) : clear(welcome);
+}
+
+/** The waiting choice, shown again; null if nothing is waiting (or it is gone). */
+async function reminderFor(ctx: Ctx, state: State): Promise<string | null> {
+  switch (state.step) {
+    case 'AWAITING_SLOT_CHOICE': {
+      const service = await ctx.tx.service.findUniqueOrThrow({ where: { id: state.serviceId } });
+      return T.reminder.slots(service, state.date, state.offers.map((o) => new Date(o)));
+    }
+    case 'AWAITING_SERVICE':
+      return T.reminder.services(await listServices(ctx));
+    case 'AWAITING_BOOKING_CHOICE': {
+      const bookings = await ctx.tx.booking.findMany({
+        where: { id: { in: state.bookingIds }, customerId: ctx.customer.id },
+        orderBy: { startsAt: 'asc' },
+        include: { barber: true, service: true },
+      });
+      // Numbers must still match the list the customer saw.
+      if (bookings.length !== state.bookingIds.length) return null;
+      return T.reminder.bookings(state.purpose, state.bookingIds.map((id) => bookings.find((b) => b.id === id)!));
+    }
+    case 'AWAITING_CANCEL_CONFIRM': {
+      const booking = await loadBooking(ctx, state.bookingId);
+      return booking?.status === 'CONFIRMED' ? T.reminder.confirmCancel(booking) : null;
+    }
+    case 'AWAITING_DATE':
+      return null; // an open question, not a choice: a greeting starts over, like /start
+  }
+}
+
+/**
+ * The LLM could not read the message. While a numbered choice is waiting,
+ * say how to answer it; otherwise the general "didn't get that". The state
+ * is kept either way.
+ */
+export async function respondToUnreadable(ctx: Ctx, loaded: LoadedState | null): Promise<Outcome> {
+  const live = loaded && !loaded.expired ? loaded.state : null;
+  if (live && isNumberedChoice(live)) return reAsk(ctx, live);
+  return keep(T.fallback());
+}
+
 /** Repeats the pending question when a message doesn't answer it. */
 async function reAsk(ctx: Ctx, state: State): Promise<Outcome> {
   switch (state.step) {
     case 'AWAITING_SERVICE':
-      return keep(T.askService(await listServices(ctx)));
+      return keep(T.invalidChoice((await listServices(ctx)).length));
     case 'AWAITING_DATE': {
       if (state.purpose === 'book') return keep(T.askDate());
       const booking = state.bookingId === undefined ? null : await loadBooking(ctx, state.bookingId);

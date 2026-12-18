@@ -37,11 +37,11 @@ describe('the LLM failing', () => {
     expect(console.error).toHaveBeenCalled();
   });
 
-  it('keeps pending offers, so the customer can still choose', async () => {
+  it('keeps pending offers and says how to choose, so the customer can still choose', async () => {
     parser.fail('hmm which is best');
     await say(BOOK_6PM);
 
-    expect(await say('hmm which is best')).toBe(T.fallback());
+    expect(await say('hmm which is best')).toBe(T.invalidChoice(3));
     expect(await stateOf(f.customer.id)).toMatchObject({ step: 'AWAITING_SLOT_CHOICE' });
     expect(await say('1')).toBe(BOOKED_6PM);
   });
