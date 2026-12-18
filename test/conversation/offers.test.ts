@@ -20,6 +20,17 @@ describe('normalizeTime: "6" means 18:00', () => {
     expect(normalizeTime(input)).toBe(expected);
   });
 
+  it.each([
+    ['09:00', 'am', '09:00'],
+    ['06:00', 'pm', '18:00'],
+    ['18:00', 'pm', '18:00'],
+    ['10:00', 'am', '10:00'],
+    ['10:00', 'pm', '22:00'],
+    ['12:00', 'pm', '12:00'],
+  ] as const)('%s said as %s -> %s', (input, ampm, expected) => {
+    expect(normalizeTime(input, ampm)).toBe(expected);
+  });
+
   it('no time stays no time', () => {
     expect(normalizeTime(undefined)).toBeUndefined();
   });

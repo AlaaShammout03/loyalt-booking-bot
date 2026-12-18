@@ -1,6 +1,6 @@
 import type { Service } from '@prisma/client';
 import type { BookingWithDetails } from '../booking/results';
-import { CLOSE_HOUR, OPEN_HOUR, parseShopDate, toShopTime } from '../booking/time';
+import { CLOSE_HOUR, OPEN_HOUR, parseShopDate, toShopTime, type TimeWindow } from '../booking/time';
 
 /**
  * Every reply the bot sends. Each is filled from database data; the LLM
@@ -75,6 +75,8 @@ const templates = {
     times: Date[];
     /** Set when a specific time was asked for. */
     requested?: { time: string; free: boolean };
+    /** Set when a part of day was asked for and nothing in it is free. */
+    fullWindow?: TimeWindow;
     /** Set when moving an existing booking. */
     moving?: BookingWithDetails;
   }) => {
@@ -85,6 +87,7 @@ const templates = {
     if (args.requested && !args.requested.free && !args.intro) {
       lines.push(`${args.requested.time} isn't available.`);
     }
+    if (args.fullWindow) lines.push(`Nothing is free in the ${args.fullWindow}.`);
     lines.push(`Free times for ${args.service.name} on ${dayOf(args.date)}:`);
     lines.push(numbered(args.times.map(clock)));
     lines.push('Reply with a number.');
@@ -137,8 +140,9 @@ ${T.invalidChoice(bookings.length)}`,
 
   noBookings: () => `You have no upcoming bookings. To book, try: ${EXAMPLE}.`,
 
+  /** Not numbered: a number always answers the question that is waiting, never this list. */
   bookingList: (bookings: BookingWithDetails[]) =>
-    `Your upcoming bookings:\n${numbered(bookings.map(bookingLine))}`,
+    `Your upcoming bookings:\n${bookings.map((b) => `- ${bookingLine(b)}`).join('\n')}`,
 
   chooseBooking: (purpose: 'cancel' | 'reschedule', bookings: BookingWithDetails[]) =>
     `Which booking would you like to ${purpose === 'cancel' ? 'cancel' : 'change'}?\n${numbered(bookings.map(bookingLine))}\nReply with a number.`,

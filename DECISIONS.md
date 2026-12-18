@@ -91,7 +91,7 @@ The code is in `src/conversation/`, `src/understanding/` and `src/messaging/repl
 
 ## 10. The LLM reads the message; our code decides and writes every reply
 
-The LLM's only job is to turn a message into a small JSON object: intent, date, time, part of day, service, option number. It runs in JSON mode (`response_format: json_object`), and Zod checks the result. `null` counts as "not given". A date that doesn't exist or a 12-hour time is rejected. Anything else that fails throws `ParseError`. The customer then gets "Sorry, I didn't get that", and their saved state is left alone.
+The LLM's only job is to turn a message into a small JSON object: intent, date, time, am/pm, part of day, service, option number. It runs in JSON mode (`response_format: json_object`), and Zod checks the result. `null` counts as "not given". A date that doesn't exist or a 12-hour time is rejected. Anything else that fails throws `ParseError`. The customer then gets "Sorry, I didn't get that", and their saved state is left alone.
 
 If the LLM doesn't answer at all (down, rate limited, or past the 10-second deadline), rewording wouldn't help. So the reply is different: "Sorry, I can't read messages right now. Please try again in a minute." Numbers and simple commands (decision 11) keep working, because they don't need the LLM.
 
@@ -105,7 +105,7 @@ Every reply is a template in `src/conversation/templates.ts`, filled from databa
 
 The provider is set by `LLM_API_KEY`, `LLM_BASE_URL` and `LLM_MODEL`. Any OpenAI-compatible API with JSON mode works. The default is Groq with `openai/gpt-oss-120b`. The prompt lists the next 14 days with their weekdays, because models are unreliable at working out what date "Saturday" is.
 
-"6" with no am/pm means 18:00. Our code does this conversion, not the LLM: the shop opens at 10:00, so an hour from 1 to 9 can only mean the evening.
+"6" with no am/pm means 18:00. Our code does this conversion, not the LLM: the shop opens at 10:00, so an hour from 1 to 9 can only mean the evening. The exception is when the customer says "am", which the LLM reports separately. "9am" stays 09:00, and the customer is told it isn't available rather than offered 21:00.
 
 ## 11. Simple commands skip the LLM
 
@@ -143,7 +143,7 @@ To make this work, the booking functions accept the caller's transaction (`opts.
 
 Offers, open questions, booking lists and cancel confirmations all expire 30 minutes after they're saved. An old question then can't capture a much later message.
 
-When an expired offer is chosen, nothing is booked. The customer gets fresh offers for the same request instead. When an expired cancel confirmation gets a "yes", nothing is cancelled.
+When an expired offer is chosen, by number or by a time on its own ("6pm"), nothing is booked. The customer gets fresh offers for the same request instead. Any other message is treated as new: "book at 6pm" a day later starts a booking, even if the old offers were for moving one. When an expired cancel confirmation gets a "yes", nothing is cancelled.
 
 The expiry time is stored in the state itself, from the injected clock, so tests can control it.
 
@@ -157,10 +157,14 @@ With several bookings, the customer picks one by number, and that choice is the 
 
 The bot offers at most three times:
 - With a time asked for: that time first if it's free, then the nearest free times. On equal distance, the earlier time goes first.
-- With a part of day asked for: the first three free times in it.
+- With a part of day asked for: the first three free times in it. If it's full, the bot says so ("Nothing is free in the evening") and offers the nearest times that day. It says the day is full only when it is.
 - Otherwise: the first three free times that day.
 
 A reply that names a time ("6pm") picks that offer if it's on the list. If it isn't, the bot offers times around the new time instead.
+
+**Changing the request.** A different day, part of day or service ("Saturday instead") gets fresh offers too, and everything else stays as it was. A new time and a new part of day replace each other, so "Saturday morning" drops an earlier "6pm". The same goes for the answer to "which day?" or "when would you like to move it?".
+
+The LLM sees one message without the question before it, and it often reads a bare "Saturday at 6pm" as a new booking. So our code decides. While offers or a question are waiting, a bare day or time is always about them. It counts as a separate request only if the customer names a service, or says "book", "booking" or "appointment" when that doesn't fit what's waiting. So during a move, "Saturday at 6pm" changes the move and "book at 6pm" starts a new booking.
 
 Offers show times only, not barbers. A choice books any barber free at that time, so if Ali was taken after the offer but Omar is free, the customer still gets the time they picked. If no barber is free any more, the bot says so and offers fresh times.
 
@@ -171,6 +175,7 @@ When moving a booking, its own slot doesn't count as busy (`getFreeSlots`' `igno
 A "choice" here is a numbered list: offered times, the service question, or a list of bookings to cancel or change.
 
 - **A message that isn't a valid choice** gets "Please reply with a number from 1 to N, or say 'cancel' to start over." The choice stays. This covers an out-of-range number, something like "thanks", and a message the LLM couldn't read. A clear new request, such as "haircut on Saturday at 5", "my bookings", "change" or "help", is still handled as usual, and a new request replaces the waiting choice.
+- **"my bookings"** shows its list with dashes, not numbers. The waiting choice stays, so a number can only answer that.
 - **"cancel" on its own** (also `/cancel`) clears the waiting choice and cancels no booking. In that moment, "cancel" means "never mind". Anywhere else it means cancel a booking, with the yes/no check from decision 14. Longer forms such as "cancel my booking" always mean the booking.
 - **A greeting** works like `/start` (the welcome message), with one difference. If a choice or a cancel confirmation is waiting, the bot keeps it and shows it again under the welcome, so a customer who says "hi" in the middle of booking doesn't lose their offers. An open question such as "Which day would you like?" isn't a choice, so a greeting starts over, the same as `/start`. `/start` itself always starts over.
 

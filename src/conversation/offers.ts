@@ -9,6 +9,13 @@ export interface PickedOffers {
   requestedFree: boolean;
 }
 
+/** The free slots that start nearest to [from, to), a part of day that is itself full. */
+export function pickNearWindow(free: Slot[], from: Date, to: Date): Slot[] {
+  const start = (s: Slot) => s.startsAt.getTime();
+  const distance = (s: Slot) => Math.max(from.getTime() - start(s), start(s) - to.getTime());
+  return [...free].sort((a, b) => distance(a) - distance(b) || start(a) - start(b)).slice(0, MAX_OFFERS);
+}
+
 /**
  * Chooses which free slots to offer.
  *

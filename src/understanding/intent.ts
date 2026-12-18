@@ -16,7 +16,11 @@ export type ServiceKey = (typeof SERVICE_KEYS)[number];
 
 /** What the LLM must return for one message (the shape in PLAN.md). Extra keys are dropped. */
 export const intentSchema = z.object({
-  intent: z.enum(['book', 'reschedule', 'cancel', 'my_bookings', 'choose_option', 'other']),
+  // Models sometimes leave this out for a bare "Saturday at 6pm": that is "other".
+  intent: z
+    .enum(['book', 'reschedule', 'cancel', 'my_bookings', 'choose_option', 'other'])
+    .nullish()
+    .transform((value) => value ?? 'other'),
   date: optional(
     z
       .string()
@@ -26,6 +30,8 @@ export const intentSchema = z.object({
   time: optional(
     z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'time must be HH:mm (24-hour)'),
   ),
+  /** Set only when the customer said it ("9am"), so a bare "9" can mean 21:00. */
+  ampm: optional(z.enum(['am', 'pm'])),
   window: optional(z.enum(['morning', 'afternoon', 'evening'])),
   service: optional(z.enum(SERVICE_KEYS)),
   optionNumber: optional(z.number().int().positive()),

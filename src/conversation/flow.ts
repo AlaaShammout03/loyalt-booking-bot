@@ -1,10 +1,10 @@
 import type { Customer, Prisma } from '@prisma/client';
 import { cancelBooking, createBooking, getFreeSlots, rescheduleBooking } from '../booking';
-import type { BookingWithDetails } from '../booking/results';
-import type { TimeWindow } from '../booking/time';
+import type { BookingWithDetails, Slot } from '../booking/results';
+import { WINDOWS, type TimeWindow } from '../booking/time';
 import type { Intent, ServiceKey } from '../understanding/intent';
-import { pickOffers } from './offers';
-import type { Shortcut } from './shortcuts';
+import { pickNearWindow, pickOffers } from './offers';
+import { isOnlyATime, mentionsBooking, type Shortcut } from './shortcuts';
 import type { LoadedState, State } from './state';
 import { T, clock } from './templates';
 import { normalizeTime, shopDate, shopHHmm, shopInstant, todayInShop } from './time';
@@ -16,6 +16,8 @@ export interface Ctx {
   tx: Tx;
   customer: Customer;
   now: Date;
+  /** The message as the customer typed it. */
+  text: string;
 }
 
 /**
@@ -75,10 +77,10 @@ export async function respond(ctx: Ctx, input: Shortcut, loaded: LoadedState | n
       return answerConfirm(ctx, loaded, input.kind === 'yes');
   }
 
-  const intent: Intent = { ...input.intent, time: normalizeTime(input.intent.time) };
+  const intent: Intent = { ...input.intent, time: normalizeTime(input.intent.time, input.intent.ampm) };
 
   // Offers are checked even when expired, so a late "1" gets fresh options
-  // rather than "nothing to choose".
+  // rather than "nothing to choose". Nothing but a choice counts then.
   if (loaded?.state.step === 'AWAITING_SLOT_CHOICE') {
     const outcome = await answerSlotChoice(ctx, loaded.state, loaded.expired, intent);
     if (outcome) return outcome;
@@ -89,7 +91,7 @@ export async function respond(ctx: Ctx, input: Shortcut, loaded: LoadedState | n
   if (live?.step === 'AWAITING_SERVICE' && intent.intent === 'choose_option' && !hasRequest(intent)) {
     return answerServiceNumber(ctx, live, intent.optionNumber);
   }
-  if ((live?.step === 'AWAITING_SERVICE' || live?.step === 'AWAITING_DATE') && fillsGap(live, intent)) {
+  if ((live?.step === 'AWAITING_SERVICE' || live?.step === 'AWAITING_DATE') && fillsGap(ctx, live, intent)) {
     return fillGap(ctx, live, intent);
   }
 
@@ -139,19 +141,34 @@ async function offer(ctx: Ctx, req: OfferRequest, intro?: string): Promise<Outco
     moving = booking;
   }
 
-  // An exact time is matched against the whole day; a window narrows the day.
-  const result = await getFreeSlots(req.date, req.serviceId, req.time ? undefined : req.window, {
-    now: ctx.now,
-    db: ctx.tx,
-    ignoreBookingId: moving?.id,
-  });
-  if (!result.ok) throw new Error(`getFreeSlots failed: ${result.reason}`);
+  const freeSlots = async (window?: TimeWindow): Promise<Slot[]> => {
+    const result = await getFreeSlots(req.date, req.serviceId, window, {
+      now: ctx.now,
+      db: ctx.tx,
+      ignoreBookingId: moving?.id,
+    });
+    if (!result.ok) throw new Error(`getFreeSlots failed: ${result.reason}`);
+    // Never offer to "move" a booking to the time it already has.
+    return result.slots.filter((s) => s.startsAt.getTime() !== moving?.startsAt.getTime());
+  };
 
-  // Never offer to "move" a booking to the time it already has.
-  const free = moving
-    ? result.slots.filter((s) => s.startsAt.getTime() !== moving.startsAt.getTime())
-    : result.slots;
-  const picked = pickOffers(free, req.time ? shopInstant(req.date, req.time) : undefined);
+  // An exact time is matched against the whole day; a window narrows the day.
+  let picked = req.time
+    ? pickOffers(await freeSlots(), shopInstant(req.date, req.time))
+    : pickOffers(await freeSlots(req.window));
+
+  // That part of the day is full: look at the rest of the day before giving up on it.
+  let fullWindow: TimeWindow | undefined;
+  if (picked.slots.length === 0 && req.window && !req.time) {
+    const { from, to } = WINDOWS[req.window];
+    const near = pickNearWindow(
+      await freeSlots(),
+      shopInstant(req.date, `${from}:00`),
+      shopInstant(req.date, `${to}:00`),
+    );
+    picked = { slots: near, requestedFree: false };
+    fullWindow = req.window;
+  }
 
   if (picked.slots.length === 0) {
     return save(T.noSlots({ intro, service, date: req.date }), {
@@ -168,6 +185,7 @@ async function offer(ctx: Ctx, req: OfferRequest, intro?: string): Promise<Outco
     date: req.date,
     times: picked.slots.map((s) => s.startsAt),
     requested: req.time ? { time: req.time, free: picked.requestedFree } : undefined,
+    fullWindow,
     moving,
   });
   return save(reply, {
@@ -180,9 +198,13 @@ async function offer(ctx: Ctx, req: OfferRequest, intro?: string): Promise<Outco
 type SlotChoiceState = Extract<State, { step: 'AWAITING_SLOT_CHOICE' }>;
 
 /**
- * A reply to numbered offers: a number, or a time ("6pm"). A time that is
- * not on the list asks for fresh offers around it, same day. Returns null if
- * the message is not about the offers at all.
+ * A reply to numbered offers: a number, a time on the list ("6pm"), or a
+ * different time, part of day, day or service ("Saturday instead"), which
+ * gets fresh offers for the changed request. Returns null if the message is
+ * not about the offers at all.
+ *
+ * Once the offers have expired only a choice counts, and it gets fresh offers;
+ * anything else is a new message that an old question must not capture.
  */
 async function answerSlotChoice(
   ctx: Ctx,
@@ -191,28 +213,63 @@ async function answerSlotChoice(
   intent: Intent,
 ): Promise<Outcome | null> {
   const request = offerRequestOf(state);
-  let index: number | null; // null: a number that is not on the list
+  const sameDay = !intent.date || intent.date === state.date;
 
   if (intent.intent === 'choose_option' && !hasRequest(intent)) {
+    if (expired) return offer(ctx, request, T.offersExpired());
     const n = intent.optionNumber;
-    index = n !== undefined && n >= 1 && n <= state.offers.length ? n - 1 : null;
-  } else if (
-    intent.time &&
-    !intent.service &&
-    (!intent.date || intent.date === state.date) &&
-    (['choose_option', 'book', 'other'].includes(intent.intent) ||
-      (intent.intent === 'reschedule' && state.purpose === 'reschedule'))
-  ) {
-    const i = state.offers.findIndex((o) => shopHHmm(new Date(o)) === intent.time);
-    if (i < 0) return offer(ctx, { ...request, time: intent.time, window: undefined });
-    index = i;
-  } else {
-    return null;
+    if (n === undefined || n < 1 || n > state.offers.length) return keep(T.invalidChoice(state.offers.length));
+    return takeOffer(ctx, state, new Date(state.offers[n - 1]));
   }
 
-  if (expired) return offer(ctx, request, T.offersExpired());
-  if (index === null) return keep(T.invalidChoice(state.offers.length));
-  return takeOffer(ctx, state, new Date(state.offers[index]));
+  if (expired) {
+    const picksTime = intent.time && sameDay && (intent.intent === 'choose_option' || isOnlyATime(ctx.text));
+    return picksTime
+      ? offer(ctx, { ...request, time: intent.time, window: undefined }, T.offersExpired())
+      : null;
+  }
+
+  if (!isAboutPending(ctx, state.purpose, intent)) return null;
+  if (intent.service && state.purpose === 'reschedule') return null; // a move keeps its service
+  if (!intent.service && !hasRequest(intent)) return null;
+
+  if (intent.time && sameDay && !intent.service) {
+    const chosen = state.offers.find((o) => shopHHmm(new Date(o)) === intent.time);
+    if (chosen) return takeOffer(ctx, state, new Date(chosen));
+  }
+
+  const changed = { date: intent.date ?? state.date, ...mergeTime(state, intent) };
+  if (state.purpose === 'book') {
+    const serviceId = (await serviceIdFor(ctx, intent.service)) ?? state.serviceId;
+    return planBook(ctx, { serviceId, ...changed });
+  }
+  const booking = state.bookingId === undefined ? null : await loadBooking(ctx, state.bookingId);
+  return changeBooking(ctx, booking, changed);
+}
+
+/**
+ * Is this message about the booking or move being arranged, rather than a
+ * separate request? A bare day or time always is, whatever the LLM took it
+ * for. A separate one names a service, or says it is about a booking.
+ */
+function isAboutPending(ctx: Ctx, purpose: 'book' | 'reschedule', intent: Intent): boolean {
+  switch (intent.intent) {
+    case 'other':
+    case 'choose_option':
+      return true;
+    case 'book':
+      return !intent.service && (purpose === 'book' || !mentionsBooking(ctx.text));
+    case 'reschedule':
+      return purpose === 'reschedule' || !mentionsBooking(ctx.text);
+    default:
+      return false;
+  }
+}
+
+/** A new time or part of day replaces both old ones: "Saturday morning" drops an earlier "6pm". */
+function mergeTime(before: Request, given: Request): Pick<Request, 'time' | 'window'> {
+  const { time, window } = given.time || given.window ? given : before;
+  return { time, window };
 }
 
 /** Books (or moves the booking to) the chosen time. The booking functions re-check it is free. */
@@ -254,19 +311,17 @@ async function takeOffer(ctx: Ctx, state: SlotChoiceState, startsAt: Date): Prom
 type GapState = Extract<State, { step: 'AWAITING_SERVICE' | 'AWAITING_DATE' }>;
 
 /** Does this message answer the pending service or day question? */
-function fillsGap(state: GapState, intent: Intent): boolean {
+function fillsGap(ctx: Ctx, state: GapState, intent: Intent): boolean {
   if (!intent.service && !hasRequest(intent)) return false;
-  const answers: Intent['intent'][] =
-    state.step === 'AWAITING_DATE' && state.purpose === 'reschedule'
-      ? ['other', 'choose_option', 'reschedule']
-      : ['other', 'choose_option', 'book'];
-  return answers.includes(intent.intent);
+  const purpose = state.step === 'AWAITING_DATE' ? state.purpose : 'book';
+  // "haircut on Friday" answers "which service?" and "which day?" as well.
+  if (purpose === 'book' && intent.intent === 'book') return true;
+  return isAboutPending(ctx, purpose, intent);
 }
 
 /** Merges what the message gives into what was asked before, then carries on. */
 async function fillGap(ctx: Ctx, state: GapState, intent: Intent): Promise<Outcome> {
-  const time = intent.time ?? state.time;
-  const window = intent.window ?? state.window;
+  const { time, window } = mergeTime(state, intent);
 
   if (state.step === 'AWAITING_SERVICE') {
     return planBook(ctx, {

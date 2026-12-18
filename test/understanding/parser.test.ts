@@ -37,14 +37,27 @@ describe('LlmParser', () => {
 
   it('turns nulls into missing fields and drops unknown keys', async () => {
     const { parser } = parserWith(
-      JSON.stringify({ intent: 'book', date: '2027-03-10', time: '18:00', service: 'haircut', window: null, optionNumber: null, mood: 'happy' }),
+      JSON.stringify({ intent: 'book', date: '2027-03-10', time: '18:00', ampm: 'pm', service: 'haircut', window: null, optionNumber: null, mood: 'happy' }),
     );
 
     expect(await parser.parse('haircut tomorrow at 6pm', { now: NOW })).toEqual({
       intent: 'book',
       date: '2027-03-10',
       time: '18:00',
+      ampm: 'pm',
       service: 'haircut',
+    });
+  });
+
+  it.each([
+    ['left out', '{"date":"2027-03-13","time":"18:00"}'],
+    ['null', '{"intent":null,"date":"2027-03-13","time":"18:00"}'],
+  ])('an intent that is %s counts as "other", keeping the day and time', async (_label, content) => {
+    const { parser } = parserWith(content);
+    expect(await parser.parse('Saturday at 6pm', { now: NOW })).toEqual({
+      intent: 'other',
+      date: '2027-03-13',
+      time: '18:00',
     });
   });
 
@@ -54,6 +67,7 @@ describe('LlmParser', () => {
     ['an unknown intent', '{"intent":"buy"}'],
     ['a date that does not exist', '{"intent":"book","date":"2027-02-30"}'],
     ['a 12-hour time', '{"intent":"book","time":"6pm"}'],
+    ['an unknown am/pm', '{"intent":"book","time":"06:00","ampm":"evening"}'],
     ['an unknown service', '{"intent":"book","service":"shave"}'],
     ['a non-object', '[1,2,3]'],
   ])('throws ParseError on %s', async (_label, content) => {

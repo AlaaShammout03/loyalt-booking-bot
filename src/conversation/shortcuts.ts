@@ -65,6 +65,21 @@ export function normalize(text: string): string {
   return t;
 }
 
+/** Just a time: "6pm", "at 6", "18:30". Whatever the LLM makes of it, it answers the offers. */
+export function isOnlyATime(text: string): boolean {
+  return /^(at )?\d{1,2}([:.]\d{2})? ?([ap]\.?m)?$/.test(normalize(text));
+}
+
+/**
+ * Does the customer themselves say they mean a booking ("book at 6pm", "move
+ * my booking"), rather than only naming a day or time? The LLM sees one
+ * message without the question before it, so it may well read "Saturday at
+ * 6pm" as a new booking when it answers "when would you like to move it?".
+ */
+export function mentionsBooking(text: string): boolean {
+  return /\b(book(ings?)?|appointments?)\b/.test(normalize(text));
+}
+
 /**
  * Simple commands that need no LLM: they are faster, can't be misread, and
  * save LLM quota. Only exact matches (after normalizing) count, so

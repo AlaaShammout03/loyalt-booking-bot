@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { createBooking } from '../../src/booking';
-import { matchShortcut, normalize } from '../../src/conversation/shortcuts';
+import { isOnlyATime, matchShortcut, mentionsBooking, normalize } from '../../src/conversation/shortcuts';
 import { T } from '../../src/conversation/templates';
 import { prisma } from '../../src/db';
 import { DAY, NOW, at, resetDb, seedFixtures, type Fixtures } from '../helpers/db';
@@ -54,6 +54,24 @@ describe('matchShortcut', () => {
     },
   );
 
+  it.each(['6pm', '6 PM', 'at 6', '6:30pm', '18:30', '6 p.m.'])('"%s" is only a time', (text) => {
+    expect(isOnlyATime(text)).toBe(true);
+  });
+
+  it.each(['book at 6pm', 'Saturday 6pm', '6pm please move it', ''])('"%s" is not', (text) => {
+    expect(isOnlyATime(text)).toBe(false);
+  });
+
+  it.each([
+    ['Book at 6pm', true],
+    ['move my booking to Saturday', true],
+    ['I need an appointment', true],
+    ['Saturday at 6pm', false],
+    ['can I come Saturday instead?', false],
+  ])('"%s" mentions a booking: %s', (text, expected) => {
+    expect(mentionsBooking(text)).toBe(expected);
+  });
+
   it('normalize', () => {
     expect(normalize('  Hello   THERE!!! ')).toBe('hello there');
     expect(normalize('?')).toBe('?');
@@ -76,8 +94,8 @@ describe('shortcuts in the conversation', () => {
   it.each([
     ['Cancel!', `Cancel ${WED_6PM}? Reply yes or no.`],
     ['/cancel', `Cancel ${WED_6PM}? Reply yes or no.`],
-    ['  my bookings ', `Your upcoming bookings:\n1. ${WED_6PM}`],
-    ['/bookings', `Your upcoming bookings:\n1. ${WED_6PM}`],
+    ['  my bookings ', `Your upcoming bookings:\n- ${WED_6PM}`],
+    ['/bookings', `Your upcoming bookings:\n- ${WED_6PM}`],
     ['Reschedule', `When would you like to move ${WED_6PM} to? For example "Saturday at 6pm".`],
     ['change', `When would you like to move ${WED_6PM} to? For example "Saturday at 6pm".`],
     ['/help', T.help()],

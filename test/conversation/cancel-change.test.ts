@@ -187,7 +187,7 @@ describe('my bookings', () => {
     parser.on('haircut tomorrow at 1pm', { intent: 'book', service: 'haircut', date: DAY, time: '13:00' });
     await say('haircut tomorrow at 1pm');
 
-    expect(await say('my bookings')).toBe(`Your upcoming bookings:\n1. ${WED_6PM}\n2. ${THU_11AM}`);
+    expect(await say('my bookings')).toBe(`Your upcoming bookings:\n- ${WED_6PM}\n- ${THU_11AM}`);
     expect(await stateOf(f.customer.id)).toMatchObject({ step: 'AWAITING_SLOT_CHOICE' });
   });
 });

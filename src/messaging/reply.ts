@@ -38,7 +38,7 @@ export async function replyTo(customer: Customer, text: string, deps: ReplyDeps)
     // Read the clock after the lock: a message that waited gets the real time.
     const now = deps.now?.() ?? new Date();
     const loaded = await loadState(tx, customer.id, now);
-    const ctx: Ctx = { tx, customer, now };
+    const ctx: Ctx = { tx, customer, now, text };
 
     let input: Shortcut | null = matchShortcut(text, loaded?.state.step === 'AWAITING_CANCEL_CONFIRM');
     if (!input) {

@@ -131,7 +131,7 @@ export function systemPrompt(now: Date): string {
   return `You read messages sent to a barbershop's booking chat and extract what the customer wants.
 Reply with one JSON object only. No other text.
 
-Keys (leave out any key the message does not give; never guess):
+Keys ("intent" is always required; leave out any other key the message does not give; never guess):
 - "intent": one of
   "book" (wants an appointment),
   "reschedule" (wants to move an existing appointment),
@@ -141,6 +141,7 @@ Keys (leave out any key the message does not give; never guess):
   "other" (anything else, including just naming a service, a day or a time).
 - "date": "YYYY-MM-DD". Resolve words like "tomorrow" or "Saturday" with the calendar below. A weekday name means its next date on or after today.
 - "time": "HH:mm", 24-hour. Convert "6pm" to "18:00". If no am/pm is given, write the hour as said (e.g. "at 6" -> "06:00").
+- "ampm": "am" or "pm", only together with "time" and only if the customer says which ("9am", "9 in the morning" -> "am"; "6pm" -> "pm"). Leave it out for "at 6" or "18:00".
 - "window": "morning", "afternoon" or "evening", only if the customer names a part of the day and no exact time.
 - "service": "haircut" or "haircut_beard" (a haircut with a beard trim). Only if the customer names it.
 - "optionNumber": a positive integer, only with intent "choose_option".
@@ -148,5 +149,5 @@ Keys (leave out any key the message does not give; never guess):
 The shop is in Dubai. Calendar:
 ${days}
 
-Example: "can I get a haircut tomorrow at 6pm?" -> {"intent":"book","date":"${today.plus({ days: 1 }).toISODate()}","time":"18:00","service":"haircut"}`;
+Example: "can I get a haircut tomorrow at 6pm?" -> {"intent":"book","date":"${today.plus({ days: 1 }).toISODate()}","time":"18:00","ampm":"pm","service":"haircut"}`;
 }
