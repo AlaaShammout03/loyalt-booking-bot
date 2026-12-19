@@ -2,7 +2,7 @@
 
 A Telegram bot that books appointments for a barbershop with two barbers, Ali and Omar. Staff see the same bookings on a web page.
 
-**Demo:** _recording link to be added_
+**Demo:** https://youtu.be/nS9y6T2sUaU
 
 1. [What it does](#1-what-it-does)
 2. [How to run it](#2-how-to-run-it)
@@ -168,7 +168,7 @@ Testing the bot directly through Telegram also uncovered bugs that automated tes
 - On Saturday evenings, "Saturday at 6pm" is interpreted as today, even if 18:00 has already passed.
 
 **Staff and abuse prevention**
-- Staff cannot add walk-in customers who are already waiting or being served because past booking times are rejected.
+- Staff cannot add a walk-in who is already being served, because past booking times are rejected.
 - There are no limits on how many bookings a customer can make or how far ahead they can book. Incoming messages are also not rate-limited.
 - The staff diary uses a single shared password, has no limit on sign-in attempts, and does not include a date picker. It also does not store customer phone numbers.
 
